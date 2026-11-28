@@ -32,7 +32,7 @@ DEFAULT_MODELS = {
     # A floating alias: Google retires pinned Gemini versions for new users
     # (2.0-flash and 2.5-flash both die this way). The alias keeps working.
     "gemini": "gemini-flash-latest",
-    "groq": "openai/gpt-oss-120b",
+    "groq": "qwen/qwen3.8-27b",
     "openrouter": "meta-llama/llama-3.3-70b-instruct:free",
 }
 
