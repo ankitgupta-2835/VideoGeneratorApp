@@ -46,9 +46,9 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
       # Repository variables (Settings -> Secrets and variables -> Actions ->
-      # Variables). LLM_PROVIDER defaults to gemini; set it to groq,
+      # Variables). LLM_PROVIDER defaults to groq; set it to gemini,
       # openrouter, or openai to switch providers.
-      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || secrets.LLM_PROVIDER || 'gemini' }}
+      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || secrets.LLM_PROVIDER || 'groq' }}
       LLM_MODEL: ${{ vars.LLM_MODEL || secrets.LLM_MODEL }}
       LLM_BASE_URL: ${{ vars.LLM_BASE_URL || secrets.LLM_BASE_URL }}
       HTTP_TIMEOUT: ${{ vars.HTTP_TIMEOUT || secrets.HTTP_TIMEOUT || '90' }}
