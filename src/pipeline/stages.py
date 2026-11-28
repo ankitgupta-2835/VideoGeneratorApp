@@ -101,7 +101,7 @@ from src.visuals import motion
 __all__ = ["Pipeline", "build_pipeline"]
 
 #: Default narration voices per language (mirrors ``config/voices.yaml``).
-_DEFAULT_VOICES = {"en": "en-US-AriaNeural", "hi": "hi-IN-SwaraNeural"}
+_DEFAULT_VOICES = {"en": "en-US-JennyNeural", "hi": "hi-IN-MadhurNeural"}
 
 #: Video-like suffixes that are passed through to assembly untouched.
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}

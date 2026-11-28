@@ -2,10 +2,10 @@
 
 voices:
   en:
-    voice: en-US-AriaNeural
+    voice: en-US-JennyNeural
     language_name: English
     channel: "@YourEnglishChannel"
   hi:
-    voice: hi-IN-SwaraNeural
+    voice: hi-IN-MadhurNeural
     language_name: Hindi
     channel: "@YourHindiChannel"

@@ -31,7 +31,7 @@ class VoiceInput(BaseModel):
 
     blueprint: Blueprint
     language: str = "en"
-    voice: str = "en-US-AriaNeural"
+    voice: str = "en-US-JennyNeural"
     rate: str = "+0%"
     scene_pause_sec: float = 0.4
 
