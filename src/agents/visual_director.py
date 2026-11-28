@@ -114,11 +114,12 @@ class VisualDirectorAgent(Agent):
 
     def _image(self, scene: Scene, prompt: str, payload: VisualInput) -> SceneAsset:
         path = self._image_client.generate(prompt, width=payload.width, height=payload.height)
+        provider = getattr(self._image_client, "name", "pollinations")
         return SceneAsset(
             index=scene.index,
             kind="image",
             path=str(path),
-            provider="pollinations",
+            provider=provider,
         )
 
     # ------------------------------------------------------------------ #
@@ -199,11 +200,12 @@ class VisualDirectorAgent(Agent):
                 )
                 out_path = payload.out_dir / f"scene_{scene.index:03d}_motion.mp4"
                 clip = self._motion_renderer(Path(image_path), out_path, scene.duration_sec)
+                provider = getattr(self._image_client, "name", "pollinations")
                 return SceneAsset(
                     index=scene.index,
                     kind="motion",
                     path=str(clip),
-                    provider="pollinations+motion",
+                    provider=f"{provider}+motion",
                 )
             return self._image(scene, prompt, payload)
 

@@ -201,18 +201,22 @@ def build_live_runtime(
     store = _build_store(settings, store)
     tts_backend = tts_backend if tts_backend is not None else EdgeTTSBackend()
 
+    cloudflare = _build_cloudflare_image(secrets, http, cache_dir)
     pollinations = (
         image_client
         if isinstance(image_client, PollinationsImageClient)
         else PollinationsImageClient(http, cache_dir / "images")
     )
     if image_client is None:
-        image_client = pollinations
+        if cloudflare is not None:
+            image_client = cloudflare
+            fallback_image_client = pollinations
+        else:
+            image_client = pollinations
 
     if fallback_image_client is None:
-        # Used only by the placeholder-repair pass, so a throttled primary
-        # provider does not force the run to ship placeholder art.
-        fallback_image_client = _build_cloudflare_image(secrets, http, cache_dir)
+        # Used by the placeholder-repair pass when primary fails
+        fallback_image_client = cloudflare
 
     if demo:
         # Image-only: never reach for a hero or stock provider.

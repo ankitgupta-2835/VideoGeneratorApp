@@ -28,6 +28,8 @@ DEFAULT_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 class CloudflareImageClient:
     """Free-tier FLUX image generation through Cloudflare Workers AI."""
 
+    name: str = "cloudflare"
+
     BASE = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
 
     def __init__(

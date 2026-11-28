@@ -31,6 +31,7 @@ def _retry_after_seconds(message: str) -> float | None:
 
 
 class PollinationsImageClient:
+    name: str = "pollinations"
     BASE = "https://image.pollinations.ai/prompt"
 
     def __init__(
