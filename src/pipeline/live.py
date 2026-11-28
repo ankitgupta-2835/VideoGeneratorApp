@@ -23,6 +23,7 @@ orchestrator run; it is not part of this builder's inputs.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ from src.visuals.images_cloudflare import CloudflareImageClient
 from src.visuals.images_pollinations import PollinationsImageClient
 from src.visuals.stock import PexelsClient, PixabayClient
 
-__all__ = ["build_live_stages"]
+__all__ = ["LiveRuntime", "build_live_runtime", "build_live_stages"]
 
 #: LLM provider -> the secret field (and thus env var) that must be set.
 _PROVIDER_KEY_FIELD: dict[str, str] = {
@@ -139,7 +140,21 @@ def _build_trend_sources(
     return sources
 
 
-def build_live_stages(
+@dataclass(frozen=True)
+class LiveRuntime:
+    """The wired stages plus the notifier/store shared with the orchestrator.
+
+    Returning the same instances the stages use is important: the orchestrator
+    must persist run/attempt state and fire checkpoint alerts through the same
+    database and notifier as the publisher stage.
+    """
+
+    stages: dict[Stage, StageFn]
+    notifier: Notifier
+    store: Database | None
+
+
+def build_live_runtime(
     *,
     secrets: Secrets,
     settings: Settings,
@@ -158,8 +173,12 @@ def build_live_stages(
     hero_client: Any = None,
     stock_client: Any = None,
     **kw: Any,
-) -> dict[Stage, StageFn]:
-    """Assemble the real dependencies and return the wired stage mapping.
+) -> LiveRuntime:
+    """Assemble the real dependencies and return the wired runtime.
+
+    The returned :class:`LiveRuntime` exposes both the stage mapping and the
+    shared notifier/store, so the CLI can hand the same instances to the
+    orchestrator (run persistence and checkpoint alerts) and to the publisher.
 
     All dependencies are injectable so tests can bypass the network entirely.
     Building the returned clients performs **no** network I/O; each client only
@@ -207,7 +226,7 @@ def build_live_stages(
         if stock_client is None:
             stock_client = _build_stock_client(secrets, http)
 
-    return build_pipeline(
+    stages = build_pipeline(
         llm=llm,
         notifier=notifier,
         store=store,
@@ -223,3 +242,13 @@ def build_live_stages(
         dry_run=demo,
         **kw,
     )
+    return LiveRuntime(stages=stages, notifier=notifier, store=store)
+
+
+def build_live_stages(**kwargs: Any) -> dict[Stage, StageFn]:
+    """Backward-compatible wrapper returning only the wired stage mapping.
+
+    New callers should prefer :func:`build_live_runtime` so the orchestrator can
+    reuse the same notifier/store as the stages.
+    """
+    return build_live_runtime(**kwargs).stages

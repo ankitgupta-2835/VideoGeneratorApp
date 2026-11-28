@@ -43,6 +43,7 @@ class RenderScene(BaseModel):
     index: int
     prompt: str
     duration_sec: float = 5.0
+    reference_video: str | None = None
 
 
 class RenderJob(BaseModel):

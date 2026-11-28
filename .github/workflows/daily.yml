@@ -79,7 +79,7 @@ jobs:
             requirements.txt
 
       - name: Install system tools
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg zip
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg zip blender
 
       - name: Install package
         run: |

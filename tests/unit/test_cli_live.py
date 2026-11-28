@@ -203,3 +203,35 @@ def test_failed_stage_notes_are_printed(tmp_path: Path, capsys):
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__]))
+
+
+def test_live_runtime_wires_notifier_and_store(tmp_path: Path, capsys):
+    """A LiveRuntime's shared notifier/store must reach the orchestrator."""
+    from src.notify import FakeNotifier
+    from src.pipeline.live import LiveRuntime
+    from src.store.db import Database
+
+    notifier = FakeNotifier()
+    db = Database(tmp_path / "history.db")
+    db.migrate()
+    runtime = LiveRuntime(stages=build_dry_run_stages(), notifier=notifier, store=db)
+
+    code = main(
+        ["--category", "ai_tech", "--work-dir", str(tmp_path)],
+        live_builder=lambda **kwargs: runtime,
+        secrets_loader=_fake_secrets,
+        config_loader=_fake_config,
+    )
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(notifier.messages) == 3
+
+    run_id = next(
+        line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("run_id: ")
+    )
+    run = db.get_run(run_id)
+    assert run is not None
+    assert run["status"] == "ok"
+    assert len(db.alerts_for_run(run_id)) == 3
+    db.close()

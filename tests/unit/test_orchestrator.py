@@ -400,3 +400,60 @@ def test_exception_retries_the_same_stage_once(tmp_path: Path):
     assert state.status == "ok"
     assert calls["assemble"] == 2
     assert any("ffmpeg hiccup" in note for note in state.notes)
+
+
+# --------------------------------------------------------------------------- #
+# (10) persistence failures are best-effort, and publish status is preserved
+# --------------------------------------------------------------------------- #
+class _FailingStore:
+    def create_run(self, *args: object, **kwargs: object) -> None:
+        raise RuntimeError("database is locked")
+
+    def set_run_status(self, *args: object, **kwargs: object) -> None:
+        raise RuntimeError("database is locked")
+
+    def get_run(self, *args: object, **kwargs: object) -> None:
+        return None
+
+    def record_alert(self, *args: object, **kwargs: object) -> int:
+        return 0
+
+
+def test_store_create_failure_is_noted_not_fatal(tmp_path: Path):
+    orch = Orchestrator(all_ok_stages(), store=_FailingStore())  # type: ignore[arg-type]
+    state = orch.run("ai_tech", work_dir=tmp_path)
+
+    assert state.status == "ok"
+    joined = "\n".join(state.notes)
+    assert "store create_run failed" in joined
+    assert "store set_run_status failed" in joined
+
+
+def test_store_preserves_publisher_status(tmp_path: Path):
+    db = Database(tmp_path / "t.db")
+    db.migrate()
+
+    def publish(ctx: RunContext) -> StageResult:
+        db.set_run_status(ctx.run_id, "published")
+        return StageResult(status="ok")
+
+    orch = Orchestrator({Stage.PUBLISH: publish}, store=db)
+    state = orch.run("ai_tech", work_dir=tmp_path)
+
+    assert state.status == "ok"
+    assert db.get_run(state.run_id)["status"] == "published"
+    db.close()
+
+
+def test_duplicate_run_id_does_not_fail_a_rerun(tmp_path: Path):
+    db = Database(tmp_path / "t.db")
+    db.migrate()
+    db.create_run("same-run", "ai_tech", "en")
+
+    orch = Orchestrator({Stage.TREND: lambda ctx: StageResult(status="ok")}, store=db)
+    state = orch.run("ai_tech", work_dir=tmp_path, run_id="same-run")
+
+    assert state.status == "ok"
+    assert any("store create_run failed" in note for note in state.notes)
+    assert db.get_run("same-run")["status"] == "ok"
+    db.close()

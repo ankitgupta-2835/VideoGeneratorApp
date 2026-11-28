@@ -53,6 +53,8 @@ class Secrets(BaseModel):
     # values are set, the prompt-repair pass can retry with FLUX.1 schnell.
     cloudflare_account_id: str | None = None
     cloudflare_api_token: SecretStr | None = None
+    # Optional remote ComfyUI endpoint (e.g. Colab / RunPod / local tunnel)
+    comfyui_base_url: str | None = None
 
     # Optional upload credentials
     youtube_client_secret_en: SecretStr | None = None

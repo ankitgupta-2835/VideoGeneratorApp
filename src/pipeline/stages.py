@@ -59,7 +59,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from src.agents.angle_strategist import AngleStrategistAgent
+from src.agents.angle_strategist import AngleStrategistAgent, ChosenAngle
 from src.agents.base import Agent, AgentResult
 from src.agents.compliance import ComplianceAgent, ComplianceInput, ComplianceReport
 from src.agents.localizer import LocalizerAgent
@@ -69,24 +69,30 @@ from src.agents.prompt_enhancer import (
     fallback_prompt,
 )
 from src.agents.publisher import PublisherAgent, PublishInput
-from src.agents.qa_critic import QaCriticAgent, QaInput
-from src.agents.research import ResearchAgent
+from src.agents.qa_critic import QaCriticAgent, QaInput, QaReport
+from src.agents.research import ResearchAgent, ResearchBrief
 from src.agents.scriptwriter import ScriptRequest, ScriptwriterAgent
-from src.agents.seo import Chapter, SeoAgent, SeoInput
-from src.agents.trend_scout import ScoutInput, TrendScoutAgent
-from src.agents.visual_director import SceneAsset, VisualDirectorAgent, VisualInput
+from src.agents.seo import Chapter, PublishMetadata, SeoAgent, SeoInput
+from src.agents.trend_scout import ScoutInput, TopicCandidates, TrendScoutAgent
+from src.agents.visual_director import (
+    SceneAsset,
+    SceneAssets,
+    VisualDirectorAgent,
+    VisualInput,
+)
 from src.agents.voice_director import VoiceDirectorAgent, VoiceInput
 from src.assemble.captions import Word as CaptionWord
 from src.assemble.captions import group_words, write_srt
 from src.assemble.ffmpeg import assemble
 from src.assemble.short import Segment, derive_short
 from src.audio.tts import AudioTrack, TTSBackend
+from src.errors import VideoGenError
 from src.llm.client import LLMClient
 from src.notify import Notifier, NullNotifier
 from src.pipeline.orchestrator import RunContext, StageFn, StageResult
 from src.qa.checks import QaChecks, run_checks
 from src.qa.diagnose import qa_redo_stage
-from src.rerun.controller import Stage
+from src.rerun.controller import Scope, Stage
 from src.schema.blueprint import Blueprint
 from src.store.db import Database
 from src.trends.base import TrendSource
@@ -99,6 +105,29 @@ _DEFAULT_VOICES = {"en": "en-US-AriaNeural", "hi": "hi-IN-SwaraNeural"}
 
 #: Video-like suffixes that are passed through to assembly untouched.
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
+
+#: Durable, typed artifacts that let a later attempt resume at a stage boundary.
+#: ``SCRIPT`` and ``LOCALIZE`` share one file because the localized blueprint is
+#: the one downstream stages consume.
+_RESUME_ARTIFACTS: dict[Stage, tuple[str, type[Any]]] = {
+    Stage.TREND: ("trend.json", TopicCandidates),
+    Stage.ANGLE: ("angle.json", ChosenAngle),
+    Stage.RESEARCH: ("research.json", ResearchBrief),
+    Stage.SCRIPT: ("blueprint.json", Blueprint),
+    Stage.LOCALIZE: ("blueprint.json", Blueprint),
+    Stage.COMPLIANCE: ("compliance.json", ComplianceReport),
+    Stage.VOICE: ("audio/track.json", AudioTrack),
+    Stage.VISUALS: ("visuals/assets.json", SceneAssets),
+    Stage.QA: ("qa.json", QaReport),
+    Stage.SEO: ("seo.json", PublishMetadata),
+}
+
+#: The minimum typed state each re-run scope needs from the previous attempt.
+_RESUME_REQUIRED: dict[Scope, tuple[Stage, ...]] = {
+    Scope.FULL: (Stage.TREND,),
+    Scope.ASSETS: (Stage.SCRIPT, Stage.VOICE),
+    Scope.SCENES: (Stage.SCRIPT, Stage.VOICE),
+}
 
 
 def _default_motion_renderer(image: Path, out: Path, duration_sec: float) -> Path:
@@ -168,6 +197,10 @@ class Pipeline:
         dry_run: bool = True,
         allow_media: bool | None = None,
         max_scenes: int | None = None,
+        resume_from: Path | None = None,
+        resume_stages: list[Stage] | None = None,
+        resume_scope: Scope | None = None,
+        scene_indices: list[int] | None = None,
         target_duration_sec: int = 270,
         min_duration_sec: int = 240,
         max_duration_sec: int = 330,
@@ -201,8 +234,14 @@ class Pipeline:
         self._allow_media = (
             shutil.which("ffmpeg") is not None if allow_media is None else bool(allow_media)
         )
+        self._resume_from = Path(resume_from) if resume_from is not None else None
+        self._resume_stages = list(resume_stages or [])
+        self._resume_scope = resume_scope
+        self._scene_indices = sorted(set(scene_indices or []))
+        self._previous_assets: SceneAssets | None = None
 
         self._bag: dict[Stage, Any] = {}
+        self._load_resume_artifacts()
         self._stages = self._build_stages()
 
     # ------------------------------------------------------------------ #
@@ -239,6 +278,98 @@ class Pipeline:
         if result.status == "ok":
             return StageResult(status="ok", artifact=artifact, notes=notes)
         return StageResult(status="fail", notes=notes)
+
+    # ------------------------------------------------------------------ #
+    # durable artifacts (re-runs)
+    # ------------------------------------------------------------------ #
+    def _persist_artifact(self, stage: Stage, data: Any) -> list[str]:
+        """Write a typed stage output for a later attempt to resume from.
+
+        Persistence is best-effort: a full disk or read-only output directory
+        should not turn a finished video into a failed run. Any problem is
+        returned as a stage note.
+        """
+        spec = _RESUME_ARTIFACTS.get(stage)
+        if spec is None or data is None:
+            return []
+        relative, _ = spec
+        path = self._out_dir / relative
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data.model_dump_json(indent=2), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - persistence is best-effort
+            return [f"could not persist {stage.value} artifact: {exc}"]
+        return []
+
+    def _load_resume_artifacts(self) -> None:
+        """Rehydrate the typed bag from a previous attempt directory."""
+        if self._resume_from is None:
+            if self._resume_scope not in (None, Scope.NEW_TOPIC):
+                raise VideoGenError(
+                    f"resume_scope={self._resume_scope.value} requires a resume_from directory"
+                )
+            return
+        if not self._resume_from.is_dir():
+            raise VideoGenError(f"resume directory does not exist: {self._resume_from}")
+
+        for stage, (relative, model) in _RESUME_ARTIFACTS.items():
+            if stage is Stage.VISUALS:
+                continue  # handled below; the visual stage rebuilds this artifact
+            if self._resume_stages and stage not in self._resume_stages:
+                continue
+            path = self._resume_from / relative
+            if not path.is_file():
+                continue
+            try:
+                self._bag[stage] = model.model_validate_json(path.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001 - include the file in the error
+                raise VideoGenError(
+                    f"could not load {stage.value} artifact from {path}: {exc}"
+                ) from exc
+
+        # ``blueprint.json`` is the final (possibly localized) blueprint; both
+        # SCRIPT and LOCALIZE consume the same object downstream.
+        if Stage.SCRIPT in self._bag and Stage.LOCALIZE in self._resume_stages:
+            self._bag[Stage.LOCALIZE] = self._bag[Stage.SCRIPT]
+
+        required: tuple[Stage, ...] = ()
+        if self._resume_scope is not None:
+            required = _RESUME_REQUIRED.get(self._resume_scope, ())
+        missing = [stage.value for stage in required if stage not in self._bag]
+        if missing:
+            scope = self._resume_scope.value if self._resume_scope else "run"
+            raise VideoGenError(
+                f"cannot resume {scope} from {self._resume_from}: "
+                f"missing {', '.join(missing)} artifact(s)"
+            )
+
+        if Stage.VISUALS in self._resume_stages:
+            visual_path = self._resume_from / _RESUME_ARTIFACTS[Stage.VISUALS][0]
+            if visual_path.is_file():
+                try:
+                    self._previous_assets = SceneAssets.model_validate_json(
+                        visual_path.read_text(encoding="utf-8")
+                    )
+                except Exception as exc:  # noqa: BLE001 - include the file in the error
+                    raise VideoGenError(
+                        f"could not load visuals artifact from {visual_path}: {exc}"
+                    ) from exc
+
+        if self._resume_scope is Scope.SCENES and self._scene_indices:
+            if self._previous_assets is None:
+                raise VideoGenError(
+                    f"cannot resume scenes from {self._resume_from}: " "missing visuals/assets.json"
+                )
+            available = {asset.index for asset in self._previous_assets.items}
+            missing_scenes = [index for index in self._scene_indices if index not in available]
+            if missing_scenes:
+                raise VideoGenError(f"previous attempt has no visual for scene(s) {missing_scenes}")
+            blueprint = self._bag.get(Stage.SCRIPT)
+            if isinstance(blueprint, Blueprint):
+                known = {scene.index for scene in blueprint.scenes}
+                unknown = [index for index in self._scene_indices if index not in known]
+                if unknown:
+                    raise VideoGenError(f"blueprint has no scene(s) {unknown}")
 
     # ------------------------------------------------------------------ #
     # stage construction
@@ -280,10 +411,46 @@ class Pipeline:
         result = self._scout.run(ScoutInput(category=ctx.category, keywords=self._keywords))
         if result.status != "ok":
             return self._agent_result(result)
+
         candidates = result.data
+        notes = list(result.notes)
+        store = self._store
+        topic_seen = getattr(store, "topic_seen", None)
+        if topic_seen is not None:
+            try:
+                unseen = [
+                    candidate
+                    for candidate in candidates.items
+                    if not topic_seen(ctx.category, candidate.title)
+                ]
+                if not unseen:
+                    return StageResult(
+                        status="fail",
+                        notes=[*notes, "all candidate topics have already been used"],
+                    )
+                candidates = candidates.model_copy(update={"items": unseen})
+            except Exception as exc:  # noqa: BLE001 - dedupe is best-effort
+                notes.append(f"store topic lookup failed: {exc}")
+
+        if not candidates.items:
+            return StageResult(status="fail", notes=[*notes, "no candidate topics"])
+
+        top = candidates.items[0]
         self._bag[Stage.TREND] = candidates
-        top = candidates.items[0].title if candidates.items else ctx.category
-        return self._agent_result(result, artifact=top)
+        notes.extend(self._persist_artifact(Stage.TREND, candidates))
+        add_topic = getattr(store, "add_topic", None)
+        if add_topic is not None:
+            try:
+                add_topic(
+                    ctx.category,
+                    top.title,
+                    url=top.url,
+                    score=top.score,
+                    run_id=ctx.run_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - dedupe is best-effort
+                notes.append(f"store add_topic failed: {exc}")
+        return StageResult(status="ok", artifact=top.title, notes=notes)
 
     def _stage_angle(self, ctx: RunContext) -> StageResult:
         assert self._llm is not None
@@ -293,7 +460,9 @@ class Pipeline:
             return self._agent_result(result)
         chosen = result.data
         self._bag[Stage.ANGLE] = chosen
-        return self._agent_result(result, artifact=chosen.chosen.title)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.ANGLE, chosen))
+        return StageResult(status="ok", artifact=chosen.chosen.title, notes=notes)
 
     def _stage_research(self, ctx: RunContext) -> StageResult:
         assert self._llm is not None
@@ -302,7 +471,9 @@ class Pipeline:
         if result.status != "ok":
             return self._agent_result(result)
         self._bag[Stage.RESEARCH] = result.data
-        return self._agent_result(result, artifact=result.data.angle_title)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.RESEARCH, result.data))
+        return StageResult(status="ok", artifact=result.data.angle_title, notes=notes)
 
     def _stage_script(self, ctx: RunContext) -> StageResult:
         assert self._llm is not None
@@ -326,7 +497,9 @@ class Pipeline:
         blueprint = result.data
         blueprint = self._truncate_blueprint(blueprint)
         self._bag[Stage.SCRIPT] = blueprint
-        return self._agent_result(result, artifact=blueprint.meta.title)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.SCRIPT, blueprint))
+        return StageResult(status="ok", artifact=blueprint.meta.title, notes=notes)
 
     def _compliance_feedback(self) -> list[str]:
         """Return blocking findings from a rejected draft, once.
@@ -369,14 +542,18 @@ class Pipeline:
         if not ctx.language.lower().startswith("hi"):
             # English run: pass the master blueprint straight through.
             self._bag[Stage.LOCALIZE] = source
-            return StageResult(status="ok", artifact=source.meta.title, notes=["pass-through (en)"])
+            notes = ["pass-through (en)"]
+            notes.extend(self._persist_artifact(Stage.LOCALIZE, source))
+            return StageResult(status="ok", artifact=source.meta.title, notes=notes)
         assert self._llm is not None
         agent = LocalizerAgent(self._llm)
         result = agent.run(source)
         if result.status != "ok":
             return self._agent_result(result)
         self._bag[Stage.LOCALIZE] = result.data
-        return self._agent_result(result, artifact=result.data.meta.title)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.LOCALIZE, result.data))
+        return StageResult(status="ok", artifact=result.data.meta.title, notes=notes)
 
     def _stage_compliance(self, ctx: RunContext) -> StageResult:
         blueprint = self._blueprint()
@@ -399,7 +576,9 @@ class Pipeline:
                 redo_from=redo_from,
             )
         self._bag[Stage.COMPLIANCE] = result.data
-        return self._agent_result(result, artifact=result.data.summary)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.COMPLIANCE, result.data))
+        return StageResult(status="ok", artifact=result.data.summary, notes=notes)
 
     # ------------------------------------------------------------------ #
     # media stages
@@ -425,7 +604,9 @@ class Pipeline:
             )
         track: AudioTrack = result.data
         self._bag[Stage.VOICE] = track
-        return self._agent_result(result, artifact=track.path)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.VOICE, track))
+        return StageResult(status="ok", artifact=track.path, notes=notes)
 
     def _stage_captions(self, ctx: RunContext) -> StageResult:
         track: AudioTrack = self._bag[Stage.VOICE]
@@ -443,36 +624,86 @@ class Pipeline:
     def _stage_visuals(self, ctx: RunContext) -> StageResult:
         assert self._image_client is not None
         blueprint = self._blueprint()
+        selected = (
+            set(self._scene_indices)
+            if self._resume_scope is Scope.SCENES and self._scene_indices
+            else set()
+        )
+        scenes_to_generate = (
+            [scene for scene in blueprint.scenes if scene.index in selected]
+            if selected
+            else list(blueprint.scenes)
+        )
+        if not scenes_to_generate:
+            return StageResult(
+                status="fail",
+                notes=["no scenes selected for visual regeneration"],
+                redo_from=Stage.VISUALS.value,
+            )
+        generation_blueprint = (
+            blueprint.model_copy(update={"scenes": scenes_to_generate}) if selected else blueprint
+        )
         agent = VisualDirectorAgent(
             image_client=self._image_client,
             hero_client=self._hero_client,
             stock_client=self._stock_client,
             motion_renderer=self._motion_renderer if self._allow_media else None,
         )
-        result = agent.run(VisualInput(blueprint=blueprint, out_dir=self._out_dir / "visuals"))
+        result = agent.run(
+            VisualInput(blueprint=generation_blueprint, out_dir=self._out_dir / "visuals")
+        )
         if result.status != "ok":
             return StageResult(
                 status="fail",
                 notes=list(result.notes),
                 redo_from=Stage.VISUALS.value,
             )
-        assets = result.data
-        if not assets.items:
+        generated = result.data
+        if not generated.items:
             return StageResult(
                 status="fail",
                 notes=[*result.notes, "no scene visuals were produced"],
                 redo_from=Stage.VISUALS.value,
             )
 
+        notes = list(result.notes)
+        if selected:
+            previous_by_index = {
+                asset.index: asset
+                for asset in (self._previous_assets.items if self._previous_assets else [])
+            }
+            generated_by_index = {asset.index: asset for asset in generated.items}
+            merged: list[SceneAsset] = []
+            missing: list[int] = []
+            for scene in blueprint.scenes:
+                asset = generated_by_index.get(scene.index) or previous_by_index.get(scene.index)
+                if asset is None:
+                    missing.append(scene.index)
+                else:
+                    merged.append(asset)
+            if missing:
+                return StageResult(
+                    status="fail",
+                    notes=[*notes, f"no visual for scene(s) {missing}; cannot reuse them"],
+                    redo_from=Stage.VISUALS.value,
+                )
+            assets = generated.model_copy(update={"items": merged})
+            notes.append(
+                f"scene scope: regenerated {len(scenes_to_generate)} scene(s), "
+                f"reused {len(merged) - len(scenes_to_generate)}"
+            )
+        else:
+            assets = generated
+
         # Give every scene a stable, scene-numbered copy inside the run folder.
         # Real provider images otherwise live only in the shared content-hash
         # cache (``data/assets/cache/images/<sha>.jpg``), which makes a run look
-        # like it produced fewer images than it did.
+        # like it produced fewer images than it did. Reused scene files are
+        # copied too, so the new attempt is self-contained.
         visuals_dir = self._out_dir / "visuals"
         visuals_dir.mkdir(parents=True, exist_ok=True)
         items: list[Any] = []
         sources: dict[int, str] = {}
-        notes = list(result.notes)
         for asset in assets.items:
             source = Path(asset.path)
             suffix = source.suffix.lower() or ".jpg"
@@ -488,24 +719,29 @@ class Pipeline:
 
         # Repair pass: write a detailed prompt for every placeholder scene and
         # retry the image providers before motion/assembly uses the placeholder.
-        items, prompts, repair_notes = self._repair_visuals(items, blueprint, visuals_dir)
+        # In a scenes-scope re-run only the selected scenes may be repaired.
+        repair_input = [asset for asset in items if not selected or asset.index in selected]
+        repaired, prompts, repair_notes = self._repair_visuals(repair_input, blueprint, visuals_dir)
+        repaired_by_index = {asset.index: asset for asset in repaired}
+        items = [repaired_by_index.get(asset.index, asset) for asset in items]
         notes.extend(repair_notes)
 
         assets = assets.model_copy(update={"items": items})
         self._bag[Stage.VISUALS] = assets
+        notes.extend(self._persist_artifact(Stage.VISUALS, assets))
         manifest: list[dict[str, Any]] = []
         for asset in items:
             attempted = asset.index in prompts
-            repaired = attempted and asset.provider != "placeholder"
+            repaired_flag = attempted and asset.provider != "placeholder"
             scene_file = _display_path(Path(asset.path), self._out_dir)
             entry: dict[str, Any] = {
                 "index": asset.index,
                 "kind": asset.kind,
                 "provider": asset.provider,
                 "placeholder": asset.provider == "placeholder",
-                "repaired": repaired,
+                "repaired": repaired_flag,
                 "scene_file": scene_file,
-                "source": (scene_file if repaired else sources.get(asset.index, scene_file)),
+                "source": (scene_file if repaired_flag else sources.get(asset.index, scene_file)),
             }
             if attempted:
                 entry["prompt"] = prompts[asset.index]
@@ -821,7 +1057,9 @@ class Pipeline:
             notes.append("QA gate not passed")
             return StageResult(status="fail", notes=notes, redo_from=redo_from)
         self._bag[Stage.QA] = result.data
-        return self._agent_result(result, artifact=f"score={result.data.score:.1f}")
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.QA, result.data))
+        return StageResult(status="ok", artifact=f"score={result.data.score:.1f}", notes=notes)
 
     def _stage_seo(self, ctx: RunContext) -> StageResult:
         assert self._llm is not None
@@ -835,7 +1073,9 @@ class Pipeline:
             return self._agent_result(result)
         metadata = result.data
         self._bag[Stage.SEO] = metadata
-        return self._agent_result(result, artifact=metadata.title)
+        notes = list(result.notes)
+        notes.extend(self._persist_artifact(Stage.SEO, metadata))
+        return StageResult(status="ok", artifact=metadata.title, notes=notes)
 
     def _chapters(self, blueprint: Blueprint) -> list[Chapter]:
         chapters: list[Chapter] = []

@@ -92,6 +92,7 @@ def test_placeholders_are_repaired_with_enhanced_prompts(tmp_path: Path):
     ]
     # The stale placeholder PNGs were removed once the repaired JPEG arrived.
     assert sorted(p.name for p in (tmp_path / "run" / "visuals").iterdir()) == [
+        "assets.json",
         "manifest.json",
         "scene_001.jpg",
         "scene_002.jpg",

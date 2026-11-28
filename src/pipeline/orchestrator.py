@@ -28,7 +28,9 @@ Decisions (all encoded below and covered by tests):
   A notifier exception is caught and noted, never fatal.
 * When a :class:`~src.store.db.Database` is provided, ``create_run`` runs at the
   start, ``set_run_status`` at the end, and ``record_alert`` is called for each
-  checkpoint alert.
+  checkpoint alert. Persistence failures are caught and noted; a publisher-set
+  ``published`` status is preserved instead of being overwritten by the generic
+  ``ok``.
 * :attr:`RunState.status` is ``"ok"`` only if every **wired** stage reached OK;
   skipped stages do not block. Otherwise it is ``"failed"``.
 * :func:`build_dry_run_stages` returns one function per stage that merely writes
@@ -182,7 +184,12 @@ class Orchestrator:
         )
 
         if self._store is not None:
-            self._store.create_run(run_id, category, language)
+            try:
+                self._store.create_run(run_id, category, language)
+            except Exception as exc:  # noqa: BLE001 - persistence is best-effort
+                # A duplicate run id (re-run) or a locked database must not stop
+                # the pipeline; record why and keep going.
+                state.notes.append(f"store create_run failed: {exc}")
 
         total = len(STAGE_ORDER)
         index = 0
@@ -248,7 +255,16 @@ class Orchestrator:
             state.status = "ok"
 
         if self._store is not None:
-            self._store.set_run_status(run_id, state.status)
+            try:
+                existing = self._store.get_run(run_id)
+                # The publisher owns the terminal "published" state. Do not
+                # overwrite it with the generic orchestrator "ok"; doing so
+                # would break publish idempotency. "ready" is a transient
+                # manual-review state and may be replaced by the run outcome.
+                if existing is None or existing.get("status") != "published":
+                    self._store.set_run_status(run_id, state.status)
+            except Exception as exc:  # noqa: BLE001 - persistence is best-effort
+                state.notes.append(f"store set_run_status failed: {exc}")
 
         return state
 

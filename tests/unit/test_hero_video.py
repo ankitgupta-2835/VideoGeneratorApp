@@ -221,3 +221,40 @@ def test_build_providers_empty_without_keys():
     secrets = Secrets(gemini_api_key="test-key")
 
     assert build_providers(secrets) == []
+
+
+def test_build_providers_includes_comfyui_when_configured():
+    secrets = Secrets(gemini_api_key="test-key", comfyui_base_url="http://127.0.0.1:8188")
+    providers = build_providers(secrets)
+
+    assert len(providers) == 1
+    assert providers[0].name == "comfyui"
+
+
+def test_comfyui_generate_success(tmp_path: Path):
+    from src.visuals.hero_video import ComfyUIProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/prompt"):
+            return httpx.Response(200, json={"prompt_id": "prompt-123"})
+        if url.endswith("/history/prompt-123"):
+            return httpx.Response(
+                200,
+                json={"prompt-123": {"outputs": {"9": {"videos": [{"filename": "out_123.mp4"}]}}}},
+            )
+        if "view?filename=out_123.mp4" in url:
+            return httpx.Response(200, content=MP4)
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = ComfyUIProvider(http, base_url="http://test:8188", sleep=lambda _: None)
+
+    ref = tmp_path / "previz.mp4"
+    ref.write_bytes(MP4)
+    out = provider.generate(
+        "cyberpunk city", duration_sec=5.0, out_dir=tmp_path, reference_video=ref
+    )
+
+    assert out.exists()
+    assert out.read_bytes() == MP4

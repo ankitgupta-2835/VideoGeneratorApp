@@ -177,13 +177,23 @@ class Database:
         *,
         reason: str | None = None,
         output_dir: str | None = None,
+        attempt_no: int | None = None,
     ) -> int:
-        """Append an attempt and return its 1-based attempt number."""
-        row = self._query(
-            "SELECT COALESCE(MAX(attempt_no), 0) + 1 AS n FROM attempts WHERE run_id = ?",
-            (run_id,),
-        )
-        attempt_no = int(row[0]["n"])
+        """Append an attempt and return its 1-based attempt number.
+
+        ``attempt_no`` is normally omitted so the next sequential number is
+        allocated. The CLI passes the number it derived from the on-disk
+        ``attempt-<n>`` directories so the database and filesystem cannot drift
+        apart; a duplicate still raises :class:`StoreError`.
+        """
+        if attempt_no is None:
+            row = self._query(
+                "SELECT COALESCE(MAX(attempt_no), 0) + 1 AS n FROM attempts WHERE run_id = ?",
+                (run_id,),
+            )
+            attempt_no = int(row[0]["n"])
+        elif attempt_no < 1:
+            raise StoreError(f"attempt_no must be >= 1, got {attempt_no}")
         self._exec(
             "INSERT INTO attempts "
             "(run_id, attempt_no, scope, reason, status, output_dir, created_at) "
@@ -191,6 +201,13 @@ class Database:
             (run_id, attempt_no, scope, reason, output_dir, _now()),
         )
         return attempt_no
+
+    def set_attempt_status(self, run_id: str, attempt_no: int, status: str) -> None:
+        """Update one attempt's status (no-op when the attempt is missing)."""
+        self._exec(
+            "UPDATE attempts SET status = ? WHERE run_id = ? AND attempt_no = ?",
+            (status, run_id, attempt_no),
+        )
 
     def attempts_for_run(self, run_id: str) -> list[dict[str, Any]]:
         return self._query(

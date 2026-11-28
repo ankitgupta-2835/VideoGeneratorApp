@@ -23,6 +23,7 @@ blueprint).
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -129,13 +130,44 @@ class VisualDirectorAgent(Agent):
 
         if kind == "hero":
             if self._hero_client is not None:
-                result = self._hero_client.generate(
-                    prompt,
-                    duration_sec=scene.duration_sec,
-                    out_dir=payload.out_dir,
-                    width=payload.width,
-                    height=payload.height,
-                )
+                ref_video: Path | None = None
+                if shutil.which("blender"):
+                    from src.visuals.blender_previz import build_blender_command
+                    from src.visuals.blender_previz import render as render_blender
+
+                    previz_path = payload.out_dir / f"scene_{scene.index:03d}_previz.mp4"
+                    try:
+                        script = (
+                            Path(__file__).resolve().parent.parent / "visuals" / "blender_previz.py"
+                        )
+                        cmd = build_blender_command(
+                            script,
+                            previz_path,
+                            duration_sec=scene.duration_sec,
+                            width=payload.width,
+                            height=payload.height,
+                            text=scene.on_screen_text,
+                        )
+                        render_blender(cmd)
+                        if previz_path.exists():
+                            ref_video = previz_path
+                    except Exception:  # noqa: BLE001
+                        ref_video = None
+
+                hero_kwargs: dict[str, Any] = {
+                    "duration_sec": scene.duration_sec,
+                    "out_dir": payload.out_dir,
+                    "width": payload.width,
+                    "height": payload.height,
+                }
+                if ref_video is not None:
+                    hero_kwargs["reference_video"] = ref_video
+
+                try:
+                    result = self._hero_client.generate(prompt, **hero_kwargs)
+                except TypeError:
+                    hero_kwargs.pop("reference_video", None)
+                    result = self._hero_client.generate(prompt, **hero_kwargs)
                 return SceneAsset(
                     index=scene.index,
                     kind=getattr(result, "kind", "hero"),

@@ -94,5 +94,7 @@ def test_run_id_and_work_dir_are_consistent(tmp_path: Path, monkeypatch, capsys)
     run_id = printed["run_id"]
     work_dir = Path(printed["work_dir"])
     assert run_id.startswith("finance-")
-    assert work_dir.name == run_id
+    assert work_dir == Path("runs") / run_id / "attempt-1"
+    assert work_dir.name == "attempt-1"
+    assert work_dir.parent.name == run_id
     assert work_dir.is_dir()

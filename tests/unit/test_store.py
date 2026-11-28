@@ -74,6 +74,26 @@ def test_attempt_requires_existing_run(db: Database):
         db.add_attempt("ghost-run", "full")
 
 
+def test_attempt_can_be_pinned_to_the_on_disk_number(db: Database):
+    db.create_run("run-1", "ai_tech", "en")
+    assert db.add_attempt("run-1", "full", attempt_no=1) == 1
+    assert db.add_attempt("run-1", "assets", attempt_no=2) == 2
+    assert [a["attempt_no"] for a in db.attempts_for_run("run-1")] == [1, 2]
+
+
+def test_attempt_number_must_be_positive(db: Database):
+    db.create_run("run-1", "ai_tech", "en")
+    with pytest.raises(StoreError):
+        db.add_attempt("run-1", "full", attempt_no=0)
+
+
+def test_set_attempt_status(db: Database):
+    db.create_run("run-1", "ai_tech", "en")
+    db.add_attempt("run-1", "full", attempt_no=1)
+    db.set_attempt_status("run-1", 1, "ok")
+    assert db.attempts_for_run("run-1")[0]["status"] == "ok"
+
+
 def test_alerts_recorded_and_listed(db: Database):
     db.create_run("run-1", "ai_tech", "en")
     db.record_alert("topic", "Chose: Top story", run_id="run-1")

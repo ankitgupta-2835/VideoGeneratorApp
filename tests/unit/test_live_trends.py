@@ -11,7 +11,7 @@ from pathlib import Path
 
 from src.config import Categories, Category, Paths, Settings
 from src.llm.client import FakeLLMClient
-from src.pipeline.live import _build_trend_sources, build_live_stages
+from src.pipeline.live import _build_trend_sources, build_live_runtime, build_live_stages
 from src.rerun.controller import Stage
 from src.trends.google_trends import GoogleTrendsSource
 from src.trends.hackernews import HackerNewsSource
@@ -88,3 +88,27 @@ def test_build_live_stages_wires_the_trend_stage(tmp_path: Path) -> None:
     # The regression: TREND used to be missing, so ANGLE had no topic.
     assert Stage.TREND in stages
     assert Stage.ANGLE in stages
+
+
+def test_build_live_runtime_exposes_the_shared_notifier_and_store(tmp_path: Path) -> None:
+    notifier = object()
+    store = object()
+
+    runtime = build_live_runtime(
+        secrets=object(),  # type: ignore[arg-type]
+        settings=_settings(tmp_path),
+        out_dir=tmp_path / "run",
+        demo=True,
+        max_scenes=2,
+        categories=_categories(),
+        category="ai_tech",
+        http=object(),  # type: ignore[arg-type]
+        notifier=notifier,  # type: ignore[arg-type]
+        store=store,  # type: ignore[arg-type]
+        llm=FakeLLMClient([]),
+        tts_backend=object(),  # type: ignore[arg-type]
+    )
+
+    assert runtime.notifier is notifier
+    assert runtime.store is store
+    assert Stage.TREND in runtime.stages

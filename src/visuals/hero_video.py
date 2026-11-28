@@ -30,6 +30,7 @@ from src.secrets import Secrets
 from src.visuals.images_pollinations import PollinationsImageClient
 
 __all__ = [
+    "ComfyUIProvider",
     "HeroProvider",
     "HeroResult",
     "HeroVideoClient",
@@ -52,7 +53,14 @@ class HeroProvider(Protocol):
 
     name: str
 
-    def generate(self, prompt: str, *, duration_sec: float, out_dir: Path) -> Path:
+    def generate(
+        self,
+        prompt: str,
+        *,
+        duration_sec: float,
+        out_dir: Path,
+        reference_video: Path | None = None,
+    ) -> Path:
         """Generate a short video for ``prompt`` under ``out_dir`` and return it."""
         ...
 
@@ -87,7 +95,14 @@ class LumaProvider:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"}
 
-    def generate(self, prompt: str, *, duration_sec: float, out_dir: Path) -> Path:
+    def generate(
+        self,
+        prompt: str,
+        *,
+        duration_sec: float,
+        out_dir: Path,
+        reference_video: Path | None = None,
+    ) -> Path:
         created = self._http.post_json(
             f"{self.BASE}/generations",
             json_body={"prompt": prompt, "duration": duration_sec},
@@ -120,6 +135,97 @@ class LumaProvider:
         raise ProviderError(f"luma generation {generation_id} timed out")
 
 
+class ComfyUIProvider:
+    """Headless ComfyUI provider for AI video (T2V and Vid2Vid with reference videos)."""
+
+    name = "comfyui"
+
+    def __init__(
+        self,
+        http: HttpClient,
+        base_url: str = "http://127.0.0.1:8188",
+        *,
+        workflow: dict[str, Any] | None = None,
+        poll_interval: float = 2.0,
+        max_polls: int = 60,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._http = http
+        self._base = base_url.rstrip("/")
+        self._workflow = workflow
+        self._poll_interval = poll_interval
+        self._max_polls = max_polls
+        self._sleep = sleep
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        duration_sec: float = 5.0,
+        out_dir: Path,
+        reference_video: Path | None = None,
+    ) -> Path:
+        workflow = dict(self._workflow or self._default_workflow(prompt, reference_video))
+        payload = {"prompt": workflow}
+
+        res = self._http.post_json(f"{self._base}/prompt", json_body=payload)
+        prompt_id = _extract(res, "prompt_id")
+        if not prompt_id:
+            raise ProviderError("comfyui create response missing prompt_id")
+
+        for _ in range(self._max_polls):
+            history = self._http.get_json(f"{self._base}/history/{prompt_id}")
+            if history and prompt_id in history:
+                outputs = _extract(history, prompt_id, "outputs")
+                filename = self._find_video_output(outputs)
+                if filename:
+                    data = self._http.get_bytes(f"{self._base}/view?filename={filename}")
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    dest = out_dir / f"comfyui_{prompt_id}.mp4"
+                    dest.write_bytes(data)
+                    return dest
+            self._sleep(self._poll_interval)
+
+        raise ProviderError(f"comfyui prompt {prompt_id} timed out")
+
+    def _default_workflow(self, prompt: str, reference_video: Path | None) -> dict[str, Any]:
+        wf: dict[str, Any] = {
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": 42,
+                    "steps": 20,
+                    "cfg": 7.0,
+                    "denoise": 0.65 if reference_video else 1.0,
+                },
+            },
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": prompt},
+            },
+        }
+        if reference_video:
+            wf["10"] = {
+                "class_type": "VHS_LoadVideo",
+                "inputs": {"video": str(reference_video)},
+            }
+        return wf
+
+    def _find_video_output(self, outputs: Any) -> str | None:
+        if not isinstance(outputs, dict):
+            return None
+        for node_out in outputs.values():
+            if not isinstance(node_out, dict):
+                continue
+            for key in ("gifs", "videos", "images"):
+                items = node_out.get(key)
+                if isinstance(items, list) and items:
+                    item = items[0]
+                    if isinstance(item, dict) and "filename" in item:
+                        return str(item["filename"])
+        return None
+
+
 def _extract(data: Any, *keys: str) -> Any:
     """Walk nested dicts, returning ``None`` on any missing/mismatched level."""
     current = data
@@ -147,11 +253,20 @@ class HeroVideoClient:
         out_dir: Path,
         width: int = 1280,
         height: int = 720,
+        reference_video: Path | None = None,
     ) -> HeroResult:
         notes: list[str] = []
         for provider in self._providers:
             try:
-                path = provider.generate(prompt, duration_sec=duration_sec, out_dir=out_dir)
+                try:
+                    path = provider.generate(
+                        prompt,
+                        duration_sec=duration_sec,
+                        out_dir=out_dir,
+                        reference_video=reference_video,
+                    )
+                except TypeError:
+                    path = provider.generate(prompt, duration_sec=duration_sec, out_dir=out_dir)
             except Exception as exc:  # noqa: BLE001 - any provider failure just moves on
                 notes.append(f"{provider.name}: {exc}")
                 continue
@@ -164,13 +279,11 @@ class HeroVideoClient:
 
 
 def build_providers(secrets: Secrets, *, http: HttpClient | None = None) -> list[HeroProvider]:
-    """Return hero providers whose API keys are configured.
-
-    ``Secrets`` currently has no dedicated hero-video key, so this returns an
-    empty list; the lookup is written defensively so adding a ``luma_api_key``
-    field later lights the provider up automatically.
-    """
-    owners: list[tuple[str, str]] = [("luma", "luma_api_key")]
+    """Return hero providers whose API keys are configured."""
+    owners: list[tuple[str, str]] = [
+        ("luma", "luma_api_key"),
+        ("comfyui", "comfyui_base_url"),
+    ]
     providers: list[HeroProvider] = []
     for name, field in owners:
         key = getattr(secrets, field, None)
@@ -179,6 +292,9 @@ def build_providers(secrets: Secrets, *, http: HttpClient | None = None) -> list
         value = key.get_secret_value() if hasattr(key, "get_secret_value") else str(key)
         if not value:
             continue
+        client_http = http or HttpClient()
         if name == "luma":
-            providers.append(LumaProvider(http or HttpClient(), value))
+            providers.append(LumaProvider(client_http, value))
+        elif name == "comfyui":
+            providers.append(ComfyUIProvider(client_http, value))
     return providers

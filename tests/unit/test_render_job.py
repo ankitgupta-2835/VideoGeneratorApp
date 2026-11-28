@@ -105,6 +105,23 @@ def test_read_result_raises_on_invalid_json(tmp_path: Path):
         read_result(path)
 
 
+def test_job_with_reference_video(tmp_path: Path):
+    job = RenderJob(
+        job_id="job-ref",
+        scenes=[
+            RenderScene(
+                index=0,
+                prompt="futuristic neon city",
+                duration_sec=5.0,
+                reference_video="/tmp/previz_001.mp4",
+            )
+        ],
+    )
+    path = write_job(job, tmp_path)
+    loaded = read_job(path)
+    assert loaded.scenes[0].reference_video == "/tmp/previz_001.mp4"
+
+
 # --------------------------------------------------------------------------- #
 # notebook template
 # --------------------------------------------------------------------------- #
