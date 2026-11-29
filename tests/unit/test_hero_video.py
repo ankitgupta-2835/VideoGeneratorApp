@@ -342,3 +342,31 @@ def test_kaggle_generate_timeout(tmp_path: Path):
 
     with pytest.raises(ProviderError, match="timed out"):
         provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)
+
+
+def test_kaggle_generate_zip_output(tmp_path: Path):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("output.mp4", MP4)
+    zip_bytes = buf.getvalue()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(200, json={"status": "ok"})
+        if "/status" in url:
+            return httpx.Response(200, json={"status": "complete"})
+        if "/output" in url:
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    out = provider.generate("cyberpunk city", duration_sec=5.0, out_dir=tmp_path)
+
+    assert out.exists()
+    assert out.read_bytes() == MP4

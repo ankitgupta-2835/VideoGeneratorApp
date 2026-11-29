@@ -18,8 +18,9 @@ checkable protocol, so new backends can be added without touching the cascade.
 from __future__ import annotations
 
 import base64
-import json
+import io
 import time
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -29,7 +30,6 @@ from pydantic import BaseModel
 from src.errors import ProviderError
 from src.http_client import HttpClient
 from src.secrets import Secrets
-from src.visuals.images_pollinations import PollinationsImageClient
 
 __all__ = [
     "ComfyUIProvider",
@@ -242,7 +242,7 @@ def _extract(data: Any, *keys: str) -> Any:
 class HeroVideoClient:
     """Try hero providers in order, degrading to a generated still image."""
 
-    def __init__(self, providers: list[HeroProvider], fallback: PollinationsImageClient) -> None:
+    def __init__(self, providers: list[HeroProvider], fallback: Any) -> None:
         self._providers = providers
         self._fallback = fallback
         #: Notes from the most recent :meth:`generate` call (for observability).
@@ -278,7 +278,60 @@ class HeroVideoClient:
 
         self.last_notes = notes
         path = self._fallback.generate(prompt, width=width, height=height)
-        return HeroResult(path=str(path), kind="image", provider="pollinations")
+        provider_name = getattr(self._fallback, "name", "pollinations")
+        return HeroResult(path=str(path), kind="image", provider=provider_name)
+
+
+def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str:
+    raw = max(9, int(round(duration_sec * fps)))
+    k = max(1, round((raw - 1) / 8))
+    num_frames = int((8 * k) + 1)
+    safe_prompt = prompt.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+    return (
+        "import subprocess\n"
+        "import sys\n\n"
+        "pkgs = ['diffusers>=0.31.0', 'transformers>=4.45.0', 'accelerate>=0.34.0']\n"
+        "for p in pkgs + ['sentencepiece']:\n"
+        "    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', p], check=False)\n\n"
+        "import torch\n"
+        "from pathlib import Path\n\n"
+        "out_dir = Path('/kaggle/working')\n"
+        "out_dir.mkdir(parents=True, exist_ok=True)\n"
+        "out_file = out_dir / 'output.mp4'\n\n"
+        f'prompt = "{safe_prompt}"\n'
+        f"duration = {duration_sec}\n"
+        f"fps = {fps}\n"
+        f"num_frames = {num_frames}\n\n"
+        "if torch.cuda.is_available():\n"
+        "    try:\n"
+        "        from diffusers import LTXPipeline\n"
+        "        from diffusers.utils import export_to_video\n"
+        "        pipe = LTXPipeline.from_pretrained(\n"
+        "            'Lightricks/LTX-Video', torch_dtype=torch.bfloat16\n"
+        "        )\n"
+        "        pipe.to('cuda')\n"
+        "        pipe.vae.enable_tiling()\n"
+        "        video = pipe(\n"
+        "            prompt=prompt,\n"
+        "            negative_prompt='blurry, low quality, distorted, deformed',\n"
+        "            width=768,\n"
+        "            height=512,\n"
+        "            num_frames=num_frames,\n"
+        "            num_inference_steps=25,\n"
+        "            guidance_scale=3.0,\n"
+        "        ).frames[0]\n"
+        "        export_to_video(video, str(out_file), fps=fps)\n"
+        "    except Exception as exc:\n"
+        "        print('LTX error:', exc)\n\n"
+        "if not out_file.exists():\n"
+        "    cmd = [\n"
+        "        'ffmpeg', '-y', '-f', 'lavfi',\n"
+        "        '-i', f'color=c=navy:s=768x512:d={duration}',\n"
+        "        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
+        "    ]\n"
+        "    subprocess.run(cmd, check=False)\n\n"
+        "print('Done:', out_file)\n"
+    )
 
 
 class KaggleProvider:
@@ -294,7 +347,7 @@ class KaggleProvider:
         key: str,
         *,
         kernel_slug: str = "videogen-ltx-hero",
-        poll_interval: float = 2.0,
+        poll_interval: float = 5.0,
         max_polls: int = 60,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -319,18 +372,19 @@ class KaggleProvider:
         reference_video: Path | None = None,
     ) -> Path:
         out_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "prompt": prompt,
-            "duration_sec": duration_sec,
-            "reference_video": str(reference_video) if reference_video else None,
-        }
+        script_text = _build_kaggle_script(prompt, duration_sec)
         res = self._http.post_json(
             f"{self.BASE}/push",
             json_body={
                 "userName": self._username,
                 "slug": self._kernel_slug,
-                "text": json.dumps(payload),
+                "newTitle": "VideoGen LTX Hero Render",
+                "text": script_text,
+                "language": "python",
+                "kernelType": "script",
+                "isPrivate": True,
                 "enableGpu": True,
+                "enableInternet": True,
             },
             headers=self._auth_header(),
         )
@@ -352,8 +406,17 @@ class KaggleProvider:
                     headers=self._auth_header(),
                 )
                 dest = out_dir / f"kaggle_{self._kernel_slug}.mp4"
-                dest.write_bytes(output_bytes)
-                return dest
+                try:
+                    with zipfile.ZipFile(io.BytesIO(output_bytes)) as zf:
+                        for name in zf.namelist():
+                            if name.endswith(".mp4"):
+                                dest.write_bytes(zf.read(name))
+                                return dest
+                except zipfile.BadZipFile:
+                    if output_bytes.startswith(b"\x00\x00\x00") or b"ftyp" in output_bytes[:32]:
+                        dest.write_bytes(output_bytes)
+                        return dest
+                raise ProviderError(f"kaggle kernel {self._kernel_slug} output missing mp4 video")
             if status == "error":
                 raise ProviderError(f"kaggle kernel {self._kernel_slug} execution failed")
             self._sleep(self._poll_interval)

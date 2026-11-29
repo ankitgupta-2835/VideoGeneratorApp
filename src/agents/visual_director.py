@@ -250,4 +250,7 @@ class VisualDirectorAgent(Agent):
             items.append(asset)
 
         notes.append(f"produced {len(items)}/{len(scenes)} scene assets")
+        if self._hero_client is not None:
+            for note in getattr(self._hero_client, "last_notes", []):
+                notes.append(f"hero: {note}")
         return AgentResult(status="ok", data=SceneAssets(items=items), notes=notes)

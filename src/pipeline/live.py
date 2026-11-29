@@ -224,8 +224,9 @@ def build_live_runtime(
         stock_client = None
     else:
         if hero_client is None:
+            hero_fallback = image_client if image_client is not None else pollinations
             hero_client = HeroVideoClient(
-                build_providers(secrets, http=http), fallback=pollinations
+                build_providers(secrets, http=http), fallback=hero_fallback
             )
         if stock_client is None:
             stock_client = _build_stock_client(secrets, http)
