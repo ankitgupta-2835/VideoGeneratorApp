@@ -408,3 +408,16 @@ def test_kaggle_generate_zip_output(tmp_path: Path):
 
     assert out.exists()
     assert out.read_bytes() == MP4
+
+
+def test_kaggle_script_uses_fast_model_cpu_offload():
+    from src.visuals.hero_video import _build_kaggle_script
+
+    script = _build_kaggle_script("futuristic city skyline at dusk", duration_sec=5.0)
+
+    assert "pipe.enable_model_cpu_offload()" in script
+    assert "enable_layerwise_casting" in script
+    assert "float8_e4m3fn" in script
+    assert "pipe.vae.enable_tiling()" in script
+    assert "leaf_level" not in script
+    assert "scale=1280:720" in script
