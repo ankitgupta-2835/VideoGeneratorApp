@@ -283,11 +283,15 @@ class HeroVideoClient:
 
 
 def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str:
-    raw = max(9, int(round(duration_sec * fps)))
+    # Cap generation to max 5.0s (121 frames) to prevent OOM on 16GB GPU
+    render_duration = min(duration_sec, 5.0)
+    raw = max(9, int(round(render_duration * fps)))
     k = max(1, round((raw - 1) / 8))
     num_frames = int((8 * k) + 1)
     safe_prompt = prompt.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
     return (
+        "import os\n"
+        "os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'\n"
         "import subprocess\n"
         "import sys\n\n"
         "pkgs = ['diffusers>=0.31.0', 'transformers>=4.45.0', 'accelerate>=0.34.0']\n"
@@ -297,19 +301,21 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "from pathlib import Path\n\n"
         "out_dir = Path('/kaggle/working')\n"
         "out_dir.mkdir(parents=True, exist_ok=True)\n"
+        "raw_clip = out_dir / 'raw_clip.mp4'\n"
         "out_file = out_dir / 'output.mp4'\n\n"
         f'prompt = "{safe_prompt}"\n'
-        f"duration = {duration_sec}\n"
+        f"target_duration = {duration_sec}\n"
         f"fps = {fps}\n"
         f"num_frames = {num_frames}\n\n"
         "if torch.cuda.is_available():\n"
         "    try:\n"
+        "        torch.cuda.empty_cache()\n"
         "        from diffusers import LTXPipeline\n"
         "        from diffusers.utils import export_to_video\n"
         "        pipe = LTXPipeline.from_pretrained(\n"
         "            'Lightricks/LTX-Video', torch_dtype=torch.bfloat16\n"
         "        )\n"
-        "        pipe.to('cuda')\n"
+        "        pipe.enable_model_cpu_offload()\n"
         "        pipe.vae.enable_tiling()\n"
         "        video = pipe(\n"
         "            prompt=prompt,\n"
@@ -320,13 +326,20 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "            num_inference_steps=25,\n"
         "            guidance_scale=3.0,\n"
         "        ).frames[0]\n"
-        "        export_to_video(video, str(out_file), fps=fps)\n"
+        "        export_to_video(video, str(raw_clip), fps=fps)\n"
+        "        if raw_clip.exists():\n"
+        "            cmd = [\n"
+        "                'ffmpeg', '-y', '-stream_loop', '-1',\n"
+        "                '-i', str(raw_clip), '-t', str(target_duration),\n"
+        "                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
+        "            ]\n"
+        "            subprocess.run(cmd, check=False)\n"
         "    except Exception as exc:\n"
         "        print('LTX error:', exc)\n\n"
         "if not out_file.exists():\n"
         "    cmd = [\n"
         "        'ffmpeg', '-y', '-f', 'lavfi',\n"
-        "        '-i', f'color=c=navy:s=768x512:d={duration}',\n"
+        "        '-i', f'color=c=navy:s=768x512:d={target_duration}',\n"
         "        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
         "    ]\n"
         "    subprocess.run(cmd, check=False)\n\n"
