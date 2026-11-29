@@ -310,9 +310,13 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "if torch.cuda.is_available():\n"
         "    try:\n"
         "        torch.cuda.empty_cache()\n"
-        "        from diffusers import AutoModel, LTXPipeline\n"
+        "        try:\n"
+        "            from diffusers import LTXVideoTransformer3DModel as TransformerModel\n"
+        "        except Exception:\n"
+        "            from diffusers import AutoModel as TransformerModel\n"
+        "        from diffusers import LTXPipeline\n"
         "        from diffusers.utils import export_to_video\n"
-        "        transformer = AutoModel.from_pretrained(\n"
+        "        transformer = TransformerModel.from_pretrained(\n"
         "            'Lightricks/LTX-Video', subfolder='transformer', torch_dtype=torch.bfloat16\n"
         "        )\n"
         "        if hasattr(transformer, 'enable_layerwise_casting'):\n"
@@ -385,8 +389,8 @@ class KaggleProvider:
         key: str,
         *,
         kernel_slug: str = "videogen-ltx-hero",
-        poll_interval: float = 5.0,
-        max_polls: int = 60,
+        poll_interval: float = 6.0,
+        max_polls: int = 100,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._http = http
