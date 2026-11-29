@@ -297,6 +297,8 @@ def test_kaggle_generate_success(tmp_path: Path):
     assert len(requests) == 3
     assert requests[0].method == "POST"
     assert "Authorization" in requests[0].headers
+    assert "/status/testuser/videogen-ltx-hero" in str(requests[1].url)
+    assert "/output/testuser/videogen-ltx-hero" in str(requests[2].url)
 
 
 def test_kaggle_generate_push_error(tmp_path: Path):

@@ -373,12 +373,12 @@ class KaggleProvider:
     ) -> Path:
         out_dir.mkdir(parents=True, exist_ok=True)
         script_text = _build_kaggle_script(prompt, duration_sec)
+        full_slug = f"{self._username}/{self._kernel_slug}"
         res = self._http.post_json(
             f"{self.BASE}/push",
             json_body={
-                "userName": self._username,
-                "slug": self._kernel_slug,
-                "newTitle": "VideoGen LTX Hero Render",
+                "slug": full_slug,
+                "newTitle": self._kernel_slug,
                 "text": script_text,
                 "language": "python",
                 "kernelType": "script",
@@ -394,15 +394,13 @@ class KaggleProvider:
 
         for _ in range(self._max_polls):
             status_res = self._http.get_json(
-                f"{self.BASE}/status",
-                params={"userName": self._username, "kernelSlug": self._kernel_slug},
+                f"{self.BASE}/status/{self._username}/{self._kernel_slug}",
                 headers=self._auth_header(),
             )
             status = status_res.get("status") if isinstance(status_res, dict) else None
             if status == "complete":
                 output_bytes = self._http.get_bytes(
-                    f"{self.BASE}/output",
-                    params={"userName": self._username, "kernelSlug": self._kernel_slug},
+                    f"{self.BASE}/output/{self._username}/{self._kernel_slug}",
                     headers=self._auth_header(),
                 )
                 dest = out_dir / f"kaggle_{self._kernel_slug}.mp4"
