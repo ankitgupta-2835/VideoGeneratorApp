@@ -292,11 +292,15 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
     return (
         "import os\n"
         "os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'\n"
+        "import gc\n"
         "import subprocess\n"
         "import sys\n\n"
-        "pkgs = ['diffusers>=0.31.0', 'transformers>=4.45.0', 'accelerate>=0.34.0']\n"
-        "for p in pkgs + ['sentencepiece']:\n"
-        "    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', p], check=False)\n\n"
+        "subprocess.run(\n"
+        "    [sys.executable, '-m', 'pip', 'install', '-q',\n"
+        "     'diffusers>=0.31.0', 'transformers>=4.45.0',\n"
+        "     'accelerate>=0.34.0', 'sentencepiece'],\n"
+        "    check=False\n"
+        ")\n\n"
         "import torch\n"
         "from pathlib import Path\n\n"
         "out_dir = Path('/kaggle/working')\n"
@@ -309,6 +313,7 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         f"num_frames = {num_frames}\n\n"
         "if torch.cuda.is_available():\n"
         "    try:\n"
+        "        gc.collect()\n"
         "        torch.cuda.empty_cache()\n"
         "        try:\n"
         "            from diffusers import LTXVideoTransformer3DModel as TransformerModel\n"
@@ -344,7 +349,9 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "        except Exception:\n"
         "            pipe.enable_model_cpu_offload()\n"
         "        pipe.vae.enable_tiling()\n"
-        "        video = pipe(\n"
+        "        gc.collect()\n"
+        "        torch.cuda.empty_cache()\n"
+        "        out_gen = pipe(\n"
         "            prompt=prompt,\n"
         "            negative_prompt='blurry, low quality, distorted, deformed',\n"
         "            width=704,\n"
@@ -352,7 +359,8 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "            num_frames=num_frames,\n"
         "            num_inference_steps=25,\n"
         "            guidance_scale=3.0,\n"
-        "        ).frames[0]\n"
+        "        )\n"
+        "        video = getattr(out_gen, 'frames', getattr(out_gen, 'images', [None]))[0]\n"
         "        export_to_video(video, str(raw_clip), fps=fps)\n"
         "        if raw_clip.exists():\n"
         "            cmd = [\n"
@@ -447,27 +455,34 @@ class KaggleProvider:
                 f"{self.BASE}/status/{self._username}/{target_slug}",
                 headers=self._auth_header(),
             )
-            status = status_res.get("status") if isinstance(status_res, dict) else None
-            if status == "complete":
-                output_bytes = self._http.get_bytes(
-                    f"{self.BASE}/output/{self._username}/{target_slug}",
-                    headers=self._auth_header(),
-                )
-                slug_hash = hashlib.sha256(prompt.encode()).hexdigest()[:8]
-                dest = out_dir / f"kaggle_{target_slug}_{slug_hash}.mp4"
-                try:
-                    with zipfile.ZipFile(io.BytesIO(output_bytes)) as zf:
-                        for name in zf.namelist():
-                            if name.endswith(".mp4"):
-                                dest.write_bytes(zf.read(name))
-                                return dest
-                except zipfile.BadZipFile:
-                    if output_bytes.startswith(b"\x00\x00\x00") or b"ftyp" in output_bytes[:32]:
-                        dest.write_bytes(output_bytes)
-                        return dest
-                raise ProviderError(f"kaggle kernel {self._kernel_slug} output missing mp4 video")
-            if status == "error":
-                raise ProviderError(f"kaggle kernel {self._kernel_slug} execution failed")
+            if isinstance(status_res, dict):
+                if status_res.get("error"):
+                    raise ProviderError(f"kaggle status error: {status_res['error']}")
+                failure_msg = status_res.get("failureMessage")
+                status = status_res.get("status")
+                if status == "error":
+                    msg = failure_msg or "execution failed"
+                    raise ProviderError(f"kaggle kernel {self._kernel_slug} {msg}")
+                if status == "complete":
+                    output_bytes = self._http.get_bytes(
+                        f"{self.BASE}/output/{self._username}/{target_slug}",
+                        headers=self._auth_header(),
+                    )
+                    slug_hash = hashlib.sha256(prompt.encode()).hexdigest()[:8]
+                    dest = out_dir / f"kaggle_{target_slug}_{slug_hash}.mp4"
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(output_bytes)) as zf:
+                            for name in zf.namelist():
+                                if name.endswith(".mp4"):
+                                    dest.write_bytes(zf.read(name))
+                                    return dest
+                    except zipfile.BadZipFile:
+                        if output_bytes.startswith(b"\x00\x00\x00") or b"ftyp" in output_bytes[:32]:
+                            dest.write_bytes(output_bytes)
+                            return dest
+                    raise ProviderError(
+                        f"kaggle kernel {self._kernel_slug} output missing mp4 video"
+                    )
             self._sleep(self._poll_interval)
 
         raise ProviderError(f"kaggle kernel {self._kernel_slug} timed out")
