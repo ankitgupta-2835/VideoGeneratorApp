@@ -344,7 +344,8 @@ def test_kaggle_generate_url_slug_resolution(tmp_path: Path):
 
     out = provider.generate("cyberpunk city", duration_sec=5.0, out_dir=tmp_path)
     assert out.exists()
-    assert out.name == "kaggle_videogen-ltx-hero-v2.mp4"
+    assert out.name.startswith("kaggle_videogen-ltx-hero-v2_")
+    assert out.name.endswith(".mp4")
 
 
 def test_kaggle_generate_execution_failed(tmp_path: Path):

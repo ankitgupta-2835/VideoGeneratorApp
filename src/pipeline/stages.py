@@ -479,15 +479,24 @@ class Pipeline:
         assert self._llm is not None
         brief = self._bag[Stage.RESEARCH]
         angle = self._bag[Stage.ANGLE].chosen
+        duration_target = self._target_duration_sec
+        min_duration = self._min_duration_sec
+        max_duration = self._max_duration_sec
+        if self._max_scenes is not None and self._max_scenes > 0:
+            calc_target = self._max_scenes * 5
+            if calc_target < duration_target:
+                duration_target = calc_target
+                min_duration = min(self._min_duration_sec, max(1, int(calc_target * 0.8)))
+                max_duration = max(duration_target, int(calc_target * 1.2))
         request = ScriptRequest(
             title=angle.title,
             angle=angle.hook or angle.title,
             category=ctx.category,
             facts=[fact.text for fact in brief.facts],
             sources=[source.title for source in brief.sources],
-            duration_target_sec=self._target_duration_sec,
-            min_duration_sec=self._min_duration_sec,
-            max_duration_sec=self._max_duration_sec,
+            duration_target_sec=duration_target,
+            min_duration_sec=min_duration,
+            max_duration_sec=max_duration,
             compliance_feedback=self._compliance_feedback(),
         )
         agent = ScriptwriterAgent(self._llm)

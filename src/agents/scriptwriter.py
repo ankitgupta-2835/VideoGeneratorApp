@@ -24,18 +24,22 @@ __all__ = ["ScriptRequest", "ScriptwriterAgent"]
 
 
 SYSTEM_PROMPT = (
-    "You are a senior narrative scriptwriter for short-form explainer videos. "
+    "You are an expert narrative director and scriptwriter for dynamic short-form videos. "
     "Return ONLY a single JSON object matching the Blueprint schema: "
     '{"meta": {...}, "scenes": [...]}. '
     'meta must contain title, category, language (use "en"), target_duration_sec, '
     "and may contain angle, audience, and sources (a list of {title, url}). "
-    "Each scene must contain index (starting at 1 and strictly sequential), "
-    "narration (the spoken script for that scene, in the requested tone), "
-    "optional on_screen_text (<= 80 characters), a visual spec, and duration_sec. "
-    "A visual spec has kind (one of hero/image/stock/motion), optional prompt, "
-    "keywords, and optional description. "
-    "Give each scene a sensible duration so the scene durations sum to about the "
-    "requested target duration, and mark a strong opening scene as hero. "
+    "Structure the video into short, punchy shots of 4.0 to 6.0 seconds each "
+    "(target ~5.0s per scene). Do NOT create long 15+ second scenes. "
+    "Break long thoughts into consecutive 5-second scenes with continuous, natural "
+    "narration (~10 to 14 words per scene). "
+    "Interleave visual types dynamically across scenes: alternate between 'hero' (AI video "
+    "clips), 'image' (photorealistic stills), and 'motion' (zoomed/panned stills). "
+    "Include multiple 'hero' video scenes interleaved with images and motion shots. "
+    "Each scene must contain index (starting at 1 and sequential), narration, "
+    "optional on_screen_text (<= 80 characters), a visual spec, and "
+    "duration_sec (between 4.0 and 6.0). "
+    "A visual spec has kind (one of hero/image/stock/motion), prompt, keywords, and description. "
     "Do not include commentary, markdown, or code fences."
 )
 
@@ -94,6 +98,13 @@ class ScriptwriterAgent(Agent):
                 "remove or rephrase the flagged wording instead of repeating it:"
             )
             lines.extend(f"- {finding}" for finding in payload.compliance_feedback)
+        lines.append(
+            "Shot pacing: Keep each scene short (4.0 to 6.0 seconds, target ~5.0s per scene). "
+            "Interleave visual types: alternate between 'hero' (AI video clips), 'image' "
+            "(photorealistic stills), and 'motion' (pan/zoom stills) across scenes. "
+            "Include multiple 'hero' video scenes interleaved with images. "
+            "Avoid long 15+ second scenes."
+        )
         lines.append('Set meta.language to "en".')
         return "\n".join(lines)
 

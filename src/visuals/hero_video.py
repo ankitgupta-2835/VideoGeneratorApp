@@ -18,6 +18,7 @@ checkable protocol, so new backends can be added without touching the cascade.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import time
 import zipfile
@@ -328,11 +329,18 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "        ).frames[0]\n"
         "        export_to_video(video, str(raw_clip), fps=fps)\n"
         "        if raw_clip.exists():\n"
-        "            cmd = [\n"
-        "                'ffmpeg', '-y', '-stream_loop', '-1',\n"
-        "                '-i', str(raw_clip), '-t', str(target_duration),\n"
-        "                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
-        "            ]\n"
+        "            if target_duration > 5.0:\n"
+        "                cmd = [\n"
+        "                    'ffmpeg', '-y', '-stream_loop', '-1',\n"
+        "                    '-i', str(raw_clip), '-t', str(target_duration),\n"
+        "                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
+        "                ]\n"
+        "            else:\n"
+        "                cmd = [\n"
+        "                    'ffmpeg', '-y', '-i', str(raw_clip),\n"
+        "                    '-t', str(target_duration),\n"
+        "                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(out_file)\n"
+        "                ]\n"
         "            subprocess.run(cmd, check=False)\n"
         "    except Exception as exc:\n"
         "        print('LTX error:', exc)\n\n"
@@ -424,7 +432,8 @@ class KaggleProvider:
                     f"{self.BASE}/output/{self._username}/{target_slug}",
                     headers=self._auth_header(),
                 )
-                dest = out_dir / f"kaggle_{target_slug}.mp4"
+                slug_hash = hashlib.sha256(prompt.encode()).hexdigest()[:8]
+                dest = out_dir / f"kaggle_{target_slug}_{slug_hash}.mp4"
                 try:
                     with zipfile.ZipFile(io.BytesIO(output_bytes)) as zf:
                         for name in zf.namelist():

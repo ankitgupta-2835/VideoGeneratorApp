@@ -85,6 +85,9 @@ class Scene(BaseModel):
                 narration = data.get("narration", "")
                 words = len(narration.split()) if isinstance(narration, str) else 0
                 data["duration_sec"] = max(3.0, round(words / 2.3, 1)) if words else 5.0
+            visual_data = data.get("visual")
+            if isinstance(visual_data, dict) and visual_data.get("kind") == "hero":
+                data["hero"] = True
         return data
 
 
@@ -140,7 +143,7 @@ def hero_ratio(blueprint: Blueprint) -> float:
     """Return the fraction of scenes marked ``hero`` (0.0 when empty)."""
     if not blueprint.scenes:
         return 0.0
-    heroes = sum(1 for scene in blueprint.scenes if scene.hero)
+    heroes = sum(1 for scene in blueprint.scenes if scene.hero or scene.visual.kind == "hero")
     return heroes / len(blueprint.scenes)
 
 
