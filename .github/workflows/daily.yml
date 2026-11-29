@@ -12,10 +12,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run (no keys), demo (bounded live), or full (production)"
+        description: "full (complete ~3 min video), demo (bounded smoke test), or dry-run (no keys)"
         type: choice
         options: [dry-run, demo, full]
-        default: demo
+        default: full
       category:
         description: "Category; auto uses the date rotation"
         type: choice
@@ -27,7 +27,7 @@ on:
         options: [both, en, hi]
         default: en
       max_scenes:
-        description: "Scene cap for demo mode"
+        description: "Scene cap for demo mode smoke tests (ignored in full mode)"
         type: string
         default: "6"
 

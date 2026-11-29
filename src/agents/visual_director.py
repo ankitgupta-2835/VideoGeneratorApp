@@ -82,11 +82,13 @@ class VisualDirectorAgent(Agent):
         hero_client: Any = None,
         stock_client: Any = None,
         motion_renderer: Callable[[Path, Path, float], Path] | None = None,
+        max_hero_scenes: int = 6,
     ) -> None:
         self._image_client = image_client
         self._hero_client = hero_client
         self._stock_client = stock_client
         self._motion_renderer = motion_renderer
+        self._max_hero_scenes = max_hero_scenes
         #: Lazily created HTTP client, used only to download stock assets.
         self._http: HttpClient | None = None
 
@@ -122,14 +124,34 @@ class VisualDirectorAgent(Agent):
             provider=provider,
         )
 
+    def _motion(self, scene: Scene, prompt: str, payload: VisualInput) -> SceneAsset:
+        if self._motion_renderer is not None:
+            image_path = self._image_client.generate(
+                prompt, width=payload.width, height=payload.height
+            )
+            out_path = payload.out_dir / f"scene_{scene.index:03d}_motion.mp4"
+            clip = self._motion_renderer(Path(image_path), out_path, scene.duration_sec)
+            provider = getattr(self._image_client, "name", "pollinations")
+            return SceneAsset(
+                index=scene.index,
+                kind="motion",
+                path=str(clip),
+                provider=f"{provider}+motion",
+            )
+        return self._image(scene, prompt, payload)
+
     # ------------------------------------------------------------------ #
     # routing
     # ------------------------------------------------------------------ #
-    def _route(self, scene: Scene, payload: VisualInput) -> SceneAsset:
+    def _route(
+        self, scene: Scene, payload: VisualInput, *, hero_allowed: bool = True
+    ) -> SceneAsset:
         kind = self._effective_kind(scene)
         prompt = self._prompt_for(scene)
 
         if kind == "hero":
+            if not hero_allowed:
+                return self._motion(scene, prompt, payload)
             if self._hero_client is not None:
                 ref_video: Path | None = None
                 if shutil.which("blender"):
@@ -194,20 +216,7 @@ class VisualDirectorAgent(Agent):
             return self._image(scene, prompt, payload)
 
         if kind == "motion":
-            if self._motion_renderer is not None:
-                image_path = self._image_client.generate(
-                    prompt, width=payload.width, height=payload.height
-                )
-                out_path = payload.out_dir / f"scene_{scene.index:03d}_motion.mp4"
-                clip = self._motion_renderer(Path(image_path), out_path, scene.duration_sec)
-                provider = getattr(self._image_client, "name", "pollinations")
-                return SceneAsset(
-                    index=scene.index,
-                    kind="motion",
-                    path=str(clip),
-                    provider=f"{provider}+motion",
-                )
-            return self._image(scene, prompt, payload)
+            return self._motion(scene, prompt, payload)
 
         # ``image`` (and any unexpected kind) degrades to the still generator.
         return self._image(scene, prompt, payload)
@@ -222,9 +231,19 @@ class VisualDirectorAgent(Agent):
 
         items: list[SceneAsset] = []
         notes: list[str] = []
+        hero_count = 0
         for scene in scenes:
             try:
-                asset = self._route(scene, payload)
+                kind = self._effective_kind(scene)
+                hero_allowed = (hero_count < self._max_hero_scenes) if kind == "hero" else True
+                if kind == "hero" and not hero_allowed:
+                    notes.append(
+                        f"scene {scene.index}: hero cap ({self._max_hero_scenes}) reached, "
+                        "routed to motion"
+                    )
+                asset = self._route(scene, payload, hero_allowed=hero_allowed)
+                if asset.kind == "hero":
+                    hero_count += 1
             except Exception as exc:  # noqa: BLE001 - one bad scene must not abort the run
                 notes.append(f"scene {scene.index}: {exc}")
                 try:

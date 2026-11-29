@@ -8,9 +8,9 @@ paths:
 video:
   long:
     aspect_ratio: "16:9"
-    target_duration_sec: 270      # ~4.5 min
-    min_duration_sec: 240
-    max_duration_sec: 330
+    target_duration_sec: 180      # ~3 min
+    min_duration_sec: 150
+    max_duration_sec: 210
     fps: 30
   short:
     aspect_ratio: "9:16"

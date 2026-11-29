@@ -27,15 +27,16 @@ SYSTEM_PROMPT = (
     "You are an expert narrative director and scriptwriter for dynamic short-form videos. "
     "Return ONLY a single JSON object matching the Blueprint schema: "
     '{"meta": {...}, "scenes": [...]}. '
-    'meta must contain title, category, language (use "en"), target_duration_sec, '
+    'meta must contain title, category, language (use "en"), target_duration_sec (~180 for 3 min), '
     "and may contain angle, audience, and sources (a list of {title, url}). "
     "Structure the video into short, punchy shots of 4.0 to 6.0 seconds each "
     "(target ~5.0s per scene). Do NOT create long 15+ second scenes. "
     "Break long thoughts into consecutive 5-second scenes with continuous, natural "
     "narration (~10 to 14 words per scene). "
-    "Interleave visual types dynamically across scenes: alternate between 'hero' (AI video "
-    "clips), 'image' (photorealistic stills), and 'motion' (zoomed/panned stills). "
-    "Include multiple 'hero' video scenes interleaved with images and motion shots. "
+    "Designate up to 6 key highlight scenes across the video as 'hero' (AI video clips, "
+    "totaling ~30 seconds of AI video). "
+    "Set the remaining scenes to 'motion' (dynamic camera pan/zoom stills) or 'image' so the video "
+    "is lively and never static. "
     "Each scene must contain index (starting at 1 and sequential), narration, "
     "optional on_screen_text (<= 80 characters), a visual spec, and "
     "duration_sec (between 4.0 and 6.0). "
@@ -51,9 +52,9 @@ class ScriptRequest(BaseModel):
     angle: str
     category: str
     audience: str | None = None
-    duration_target_sec: int = 270
-    min_duration_sec: int = 240
-    max_duration_sec: int = 330
+    duration_target_sec: int = 180
+    min_duration_sec: int = 150
+    max_duration_sec: int = 210
     facts: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
     #: Blocking compliance findings from a rejected draft. When present the
@@ -100,10 +101,11 @@ class ScriptwriterAgent(Agent):
             lines.extend(f"- {finding}" for finding in payload.compliance_feedback)
         lines.append(
             "Shot pacing: Keep each scene short (4.0 to 6.0 seconds, target ~5.0s per scene). "
-            "Interleave visual types: alternate between 'hero' (AI video clips), 'image' "
-            "(photorealistic stills), and 'motion' (pan/zoom stills) across scenes. "
-            "Include multiple 'hero' video scenes interleaved with images. "
-            "Avoid long 15+ second scenes."
+            "Total duration target is ~180 seconds (~3 minutes). "
+            "Designate up to 6 key highlight scenes across the video as 'hero' (AI video clips, "
+            "totaling ~30s of AI video). "
+            "Mark other scenes as 'motion' (dynamic camera pan/zoom stills) so the video has "
+            "continuous motion without static images. Avoid long 15+ second scenes."
         )
         lines.append('Set meta.language to "en".')
         return "\n".join(lines)

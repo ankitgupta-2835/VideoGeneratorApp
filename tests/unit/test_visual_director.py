@@ -199,6 +199,42 @@ def test_hero_flag_overrides_declared_image_kind(tmp_path: Path):
     assert image.calls == []
 
 
+def test_hero_limit_routes_excess_to_motion(tmp_path: Path):
+    image = FakeImageClient(tmp_path)
+    hero = FakeHeroClient(tmp_path)
+    motion_calls: list[tuple[Path, Path, float]] = []
+
+    def fake_motion(img: Path, out: Path, dur: float) -> Path:
+        motion_calls.append((img, out, dur))
+        out.write_bytes(b"motion-clip")
+        return out
+
+    agent = VisualDirectorAgent(
+        image_client=image,
+        hero_client=hero,
+        motion_renderer=fake_motion,
+        max_hero_scenes=2,
+    )
+
+    kinds = ["hero", "hero", "hero"]
+    heroes = [True, True, True]
+    result = agent.run(
+        VisualInput(
+            blueprint=make_blueprint(kinds=kinds, heroes=heroes),
+            out_dir=tmp_path,
+        )
+    )
+
+    assert result.status == "ok"
+    assert len(hero.calls) == 2
+    assert len(motion_calls) == 1
+    items = result.data.items
+    assert items[0].kind == "hero"
+    assert items[1].kind == "hero"
+    assert items[2].kind == "motion"
+    assert any("hero cap (2) reached" in note for note in result.notes)
+
+
 # --------------------------------------------------------------------------- #
 # 4. stock
 # --------------------------------------------------------------------------- #
