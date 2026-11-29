@@ -421,3 +421,54 @@ def test_kaggle_script_uses_fast_model_cpu_offload():
     assert "pipe.vae.enable_tiling()" in script
     assert "leaf_level" not in script
     assert "scale=1280:720" in script
+
+
+def test_kaggle_script_includes_reference_image_for_i2v(tmp_path: Path):
+    import base64
+
+    from src.visuals.hero_video import _build_kaggle_script
+
+    raw_data = b"fake-jpg-content"
+    b64_str = base64.b64encode(raw_data).decode("ascii")
+    script = _build_kaggle_script(
+        "sunset over ocean", duration_sec=5.0, reference_image_b64=b64_str
+    )
+
+    assert b64_str in script
+    assert "LTXImageToVideoPipeline" in script
+    assert "ref_image_path" in script
+    assert "load_image" in script
+    assert "num_inference_steps': 20" in script
+
+
+def test_kaggle_provider_passes_reference_image(tmp_path: Path):
+    import json
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(200, json={"status": "ok"})
+        if "/status" in url:
+            return httpx.Response(200, json={"status": "complete"})
+        if "/output" in url:
+            return httpx.Response(200, content=MP4)
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    ref_img = tmp_path / "reference.jpg"
+    ref_img.write_bytes(b"\xff\xd8ref-jpg-bytes")
+
+    out = provider.generate(
+        "cyberpunk city", duration_sec=5.0, out_dir=tmp_path, reference_image=ref_img
+    )
+
+    assert out.exists()
+    assert len(requests) == 3
+    body = json.loads(requests[0].content)
+    assert "LTXImageToVideoPipeline" in body["text"]
+    assert "ref_image.jpg" in body["text"]

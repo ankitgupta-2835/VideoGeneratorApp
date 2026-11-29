@@ -153,6 +153,17 @@ class VisualDirectorAgent(Agent):
             if not hero_allowed:
                 return self._motion(scene, prompt, payload)
             if self._hero_client is not None:
+                ref_image: Path | None = None
+                if self._image_client is not None:
+                    try:
+                        raw_img = self._image_client.generate(
+                            prompt, width=payload.width, height=payload.height
+                        )
+                        if raw_img:
+                            ref_image = Path(raw_img)
+                    except Exception:  # noqa: BLE001
+                        ref_image = None
+
                 ref_video: Path | None = None
                 if shutil.which("blender"):
                     from src.visuals.blender_previz import build_blender_command
@@ -183,14 +194,20 @@ class VisualDirectorAgent(Agent):
                     "width": payload.width,
                     "height": payload.height,
                 }
+                if ref_image is not None:
+                    hero_kwargs["reference_image"] = ref_image
                 if ref_video is not None:
                     hero_kwargs["reference_video"] = ref_video
 
                 try:
                     result = self._hero_client.generate(prompt, **hero_kwargs)
                 except TypeError:
-                    hero_kwargs.pop("reference_video", None)
-                    result = self._hero_client.generate(prompt, **hero_kwargs)
+                    hero_kwargs.pop("reference_image", None)
+                    try:
+                        result = self._hero_client.generate(prompt, **hero_kwargs)
+                    except TypeError:
+                        hero_kwargs.pop("reference_video", None)
+                        result = self._hero_client.generate(prompt, **hero_kwargs)
                 return SceneAsset(
                     index=scene.index,
                     kind=getattr(result, "kind", "hero"),

@@ -64,6 +64,7 @@ class HeroProvider(Protocol):
         duration_sec: float,
         out_dir: Path,
         reference_video: Path | None = None,
+        reference_image: Path | None = None,
     ) -> Path:
         """Generate a short video for ``prompt`` under ``out_dir`` and return it."""
         ...
@@ -106,6 +107,7 @@ class LumaProvider:
         duration_sec: float,
         out_dir: Path,
         reference_video: Path | None = None,
+        reference_image: Path | None = None,
     ) -> Path:
         created = self._http.post_json(
             f"{self.BASE}/generations",
@@ -168,6 +170,7 @@ class ComfyUIProvider:
         duration_sec: float = 5.0,
         out_dir: Path,
         reference_video: Path | None = None,
+        reference_image: Path | None = None,
     ) -> Path:
         workflow = dict(self._workflow or self._default_workflow(prompt, reference_video))
         payload = {"prompt": workflow}
@@ -258,6 +261,7 @@ class HeroVideoClient:
         width: int = 1280,
         height: int = 720,
         reference_video: Path | None = None,
+        reference_image: Path | None = None,
     ) -> HeroResult:
         notes: list[str] = []
         for provider in self._providers:
@@ -268,9 +272,18 @@ class HeroVideoClient:
                         duration_sec=duration_sec,
                         out_dir=out_dir,
                         reference_video=reference_video,
+                        reference_image=reference_image,
                     )
                 except TypeError:
-                    path = provider.generate(prompt, duration_sec=duration_sec, out_dir=out_dir)
+                    try:
+                        path = provider.generate(
+                            prompt,
+                            duration_sec=duration_sec,
+                            out_dir=out_dir,
+                            reference_video=reference_video,
+                        )
+                    except TypeError:
+                        path = provider.generate(prompt, duration_sec=duration_sec, out_dir=out_dir)
             except Exception as exc:  # noqa: BLE001 - any provider failure just moves on
                 notes.append(f"{provider.name}: {exc}")
                 continue
@@ -278,12 +291,21 @@ class HeroVideoClient:
             return HeroResult(path=str(path), kind="hero", provider=provider.name)
 
         self.last_notes = notes
-        path = self._fallback.generate(prompt, width=width, height=height)
-        provider_name = getattr(self._fallback, "name", "pollinations")
+        if reference_image is not None and reference_image.exists():
+            path = reference_image
+            provider_name = getattr(self._fallback, "name", "flux")
+        else:
+            path = self._fallback.generate(prompt, width=width, height=height)
+            provider_name = getattr(self._fallback, "name", "pollinations")
         return HeroResult(path=str(path), kind="image", provider=provider_name)
 
 
-def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str:
+def _build_kaggle_script(
+    prompt: str,
+    duration_sec: float,
+    fps: int = 24,
+    reference_image_b64: str = "",
+) -> str:
     # Cap generation to 5.0s (65 frames) for fast, reliable render without OOM on 16GB GPU
     render_duration = min(duration_sec, 5.0)
     num_frames = 65
@@ -294,7 +316,8 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'\n"
         "import gc\n"
         "import subprocess\n"
-        "import sys\n\n"
+        "import sys\n"
+        "import base64\n\n"
         "subprocess.run(\n"
         "    [sys.executable, '-m', 'pip', 'install', '-q',\n"
         "     'diffusers>=0.31.0', 'transformers>=4.45.0',\n"
@@ -306,7 +329,16 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "out_dir = Path('/kaggle/working')\n"
         "out_dir.mkdir(parents=True, exist_ok=True)\n"
         "raw_clip = out_dir / 'raw_clip.mp4'\n"
-        "out_file = out_dir / 'output.mp4'\n\n"
+        "out_file = out_dir / 'output.mp4'\n"
+        f"ref_img_data = '''{reference_image_b64}'''\n"
+        "ref_image_path = None\n"
+        "if ref_img_data.strip():\n"
+        "    ref_image_path = out_dir / 'ref_image.jpg'\n"
+        "    try:\n"
+        "        ref_image_path.write_bytes(base64.b64decode(ref_img_data.strip()))\n"
+        "    except Exception as e:\n"
+        "        print('Failed to decode ref image:', e)\n"
+        "        ref_image_path = None\n\n"
         f'prompt = "{safe_prompt}"\n'
         f"target_duration = {duration_sec}\n"
         f"fps = {export_fps}\n"
@@ -328,9 +360,29 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "            transformer.enable_layerwise_casting(\n"
         "                storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16\n"
         "            )\n"
-        "        pipe = LTXPipeline.from_pretrained(\n"
-        "            'Lightricks/LTX-Video', transformer=transformer, torch_dtype=torch.bfloat16\n"
-        "        )\n"
+        "        is_i2v = False\n"
+        "        if ref_image_path and ref_image_path.exists():\n"
+        "            try:\n"
+        "                from diffusers import LTXImageToVideoPipeline\n"
+        "                pipe = LTXImageToVideoPipeline.from_pretrained(\n"
+        "                    'Lightricks/LTX-Video',\n"
+        "                    transformer=transformer,\n"
+        "                    torch_dtype=torch.bfloat16,\n"
+        "                )\n"
+        "                is_i2v = True\n"
+        "            except Exception as exc:\n"
+        "                print('LTXImageToVideoPipeline fallback to LTXPipeline:', exc)\n"
+        "                pipe = LTXPipeline.from_pretrained(\n"
+        "                    'Lightricks/LTX-Video',\n"
+        "                    transformer=transformer,\n"
+        "                    torch_dtype=torch.bfloat16,\n"
+        "                )\n"
+        "        else:\n"
+        "            pipe = LTXPipeline.from_pretrained(\n"
+        "                'Lightricks/LTX-Video',\n"
+        "                transformer=transformer,\n"
+        "                torch_dtype=torch.bfloat16,\n"
+        "            )\n"
         "        pipe.enable_model_cpu_offload()\n"
         "        pipe.vae.enable_tiling()\n"
         "        if hasattr(pipe.vae, 'enable_slicing'):\n"
@@ -340,15 +392,19 @@ def _build_kaggle_script(prompt: str, duration_sec: float, fps: int = 24) -> str
         "                pass\n"
         "        gc.collect()\n"
         "        torch.cuda.empty_cache()\n"
-        "        out_gen = pipe(\n"
-        "            prompt=prompt,\n"
-        "            negative_prompt='blurry, low quality, distorted, deformed',\n"
-        "            width=704,\n"
-        "            height=480,\n"
-        "            num_frames=num_frames,\n"
-        "            num_inference_steps=25,\n"
-        "            guidance_scale=3.0,\n"
-        "        )\n"
+        "        gen_kwargs = {\n"
+        "            'prompt': prompt,\n"
+        "            'negative_prompt': 'blurry, low quality, distorted, deformed',\n"
+        "            'width': 704,\n"
+        "            'height': 480,\n"
+        "            'num_frames': num_frames,\n"
+        "            'num_inference_steps': 20 if is_i2v else 25,\n"
+        "            'guidance_scale': 3.0,\n"
+        "        }\n"
+        "        if is_i2v and ref_image_path and ref_image_path.exists():\n"
+        "            from diffusers.utils import load_image\n"
+        "            gen_kwargs['image'] = load_image(str(ref_image_path))\n"
+        "        out_gen = pipe(**gen_kwargs)\n"
         "        video = getattr(out_gen, 'frames', getattr(out_gen, 'images', [None]))[0]\n"
         "        export_to_video(video, str(raw_clip), fps=fps)\n"
         "        if raw_clip.exists():\n"
@@ -409,9 +465,16 @@ class KaggleProvider:
         duration_sec: float,
         out_dir: Path,
         reference_video: Path | None = None,
+        reference_image: Path | None = None,
     ) -> Path:
         out_dir.mkdir(parents=True, exist_ok=True)
-        script_text = _build_kaggle_script(prompt, duration_sec)
+        ref_b64 = ""
+        if reference_image is not None and reference_image.exists():
+            try:
+                ref_b64 = base64.b64encode(reference_image.read_bytes()).decode("ascii")
+            except Exception:
+                ref_b64 = ""
+        script_text = _build_kaggle_script(prompt, duration_sec, reference_image_b64=ref_b64)
         full_slug = f"{self._username}/{self._kernel_slug}"
         res = self._http.post_json(
             f"{self.BASE}/push",

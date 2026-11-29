@@ -98,6 +98,8 @@ class FakeHeroClient:
         out_dir: Path,
         width: int = 1280,
         height: int = 720,
+        reference_image: Path | None = None,
+        reference_video: Path | None = None,
     ) -> HeroResult:
         self.calls.append(
             {
@@ -106,6 +108,8 @@ class FakeHeroClient:
                 "out_dir": out_dir,
                 "width": width,
                 "height": height,
+                "reference_image": reference_image,
+                "reference_video": reference_video,
             }
         )
         path = self._dir / "hero.mp4"
@@ -176,7 +180,9 @@ def test_hero_kind_routes_to_hero_client(tmp_path: Path):
     assert len(hero.calls) == 1
     assert hero.calls[0]["duration_sec"] == 5.0
     assert hero.calls[0]["width"] == 640
-    assert image.calls == []
+    # Image client generates the reference frame for the hero clip
+    assert len(image.calls) == 1
+    assert hero.calls[0]["reference_image"] is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -196,7 +202,8 @@ def test_hero_flag_overrides_declared_image_kind(tmp_path: Path):
 
     assert result.data.items[0].provider == "fakehero"
     assert len(hero.calls) == 1
-    assert image.calls == []
+    assert len(image.calls) == 1
+    assert hero.calls[0]["reference_image"] is not None
 
 
 def test_hero_limit_routes_excess_to_motion(tmp_path: Path):
