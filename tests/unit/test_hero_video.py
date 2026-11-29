@@ -312,6 +312,41 @@ def test_kaggle_generate_push_error(tmp_path: Path):
         provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)
 
 
+def test_kaggle_generate_push_error_field(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"error": "Phone verification required to use GPU"})
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    with pytest.raises(ProviderError, match="Phone verification required"):
+        provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)
+
+
+def test_kaggle_generate_url_slug_resolution(tmp_path: Path):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(
+                200, json={"url": "https://www.kaggle.com/code/testuser/videogen-ltx-hero-v2"}
+            )
+        if "/status/testuser/videogen-ltx-hero-v2" in url:
+            return httpx.Response(200, json={"status": "complete"})
+        if "/output/testuser/videogen-ltx-hero-v2" in url:
+            return httpx.Response(200, content=MP4)
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    out = provider.generate("cyberpunk city", duration_sec=5.0, out_dir=tmp_path)
+    assert out.exists()
+    assert out.name == "kaggle_videogen-ltx-hero-v2.mp4"
+
+
 def test_kaggle_generate_execution_failed(tmp_path: Path):
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)

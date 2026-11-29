@@ -378,7 +378,7 @@ class KaggleProvider:
             f"{self.BASE}/push",
             json_body={
                 "slug": full_slug,
-                "newTitle": self._kernel_slug,
+                "newTitle": "VideoGen LTX Hero",
                 "text": script_text,
                 "language": "python",
                 "kernelType": "script",
@@ -388,22 +388,30 @@ class KaggleProvider:
             },
             headers=self._auth_header(),
         )
-        if isinstance(res, dict) and res.get("status") == "error":
-            msg = res.get("message", "push failed")
-            raise ProviderError(f"kaggle push error: {msg}")
+        if isinstance(res, dict):
+            if res.get("error"):
+                raise ProviderError(f"kaggle push error: {res['error']}")
+            if res.get("status") == "error":
+                msg = res.get("message", "push failed")
+                raise ProviderError(f"kaggle push error: {msg}")
+
+        target_slug = self._kernel_slug
+        url = res.get("url") if isinstance(res, dict) else None
+        if url and "/" in url:
+            target_slug = url.rstrip("/").split("/")[-1]
 
         for _ in range(self._max_polls):
             status_res = self._http.get_json(
-                f"{self.BASE}/status/{self._username}/{self._kernel_slug}",
+                f"{self.BASE}/status/{self._username}/{target_slug}",
                 headers=self._auth_header(),
             )
             status = status_res.get("status") if isinstance(status_res, dict) else None
             if status == "complete":
                 output_bytes = self._http.get_bytes(
-                    f"{self.BASE}/output/{self._username}/{self._kernel_slug}",
+                    f"{self.BASE}/output/{self._username}/{target_slug}",
                     headers=self._auth_header(),
                 )
-                dest = out_dir / f"kaggle_{self._kernel_slug}.mp4"
+                dest = out_dir / f"kaggle_{target_slug}.mp4"
                 try:
                     with zipfile.ZipFile(io.BytesIO(output_bytes)) as zf:
                         for name in zf.namelist():
