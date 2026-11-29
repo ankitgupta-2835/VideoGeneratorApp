@@ -178,3 +178,48 @@ def test_empty_blueprint_helpers():
     blueprint = make_blueprint(durations=[30.0])
     blueprint.scenes.clear()
     assert hero_ratio(blueprint) == 0.0
+
+
+def test_missing_duration_sec_inferred_from_narration():
+    # When duration_sec is omitted from a scene, it is automatically computed
+    data = {
+        "meta": {
+            "title": "Test Title",
+            "category": "ai_tech",
+            "language": "en",
+            "target_duration_sec": 60,
+        },
+        "scenes": [
+            {
+                "index": 1,
+                "narration": "This is a ten word narration sentence that takes some time.",
+                "visual": {"kind": "image"},
+            }
+        ],
+    }
+    blueprint = Blueprint.model_validate(data)
+    assert blueprint.scenes[0].duration_sec > 0
+    assert blueprint.scenes[0].duration_sec == pytest.approx(4.3, abs=0.5)
+
+
+def test_missing_visual_and_coerced_sources():
+    data = {
+        "meta": {
+            "title": "Test Title",
+            "category": "ai_tech",
+            "language": "en",
+            "target_duration_sec": 60,
+            "sources": ["https://example.com/source1", "Plain Title"],
+        },
+        "scenes": [
+            {
+                "narration": "Scene without visual spec or index.",
+            }
+        ],
+    }
+    blueprint = Blueprint.model_validate(data)
+    assert blueprint.meta.sources[0].title == "https://example.com/source1"
+    assert blueprint.meta.sources[1].title == "Plain Title"
+    assert blueprint.scenes[0].index == 1
+    assert blueprint.scenes[0].visual.kind == "image"
+    assert blueprint.scenes[0].duration_sec >= 3.0

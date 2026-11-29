@@ -13,7 +13,7 @@ compliance stages. This module is the single, shared data contract for it:
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -41,12 +41,30 @@ class SourceRef(BaseModel):
     title: str
     url: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_string(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            return {"title": data}
+        return data
+
 
 class VisualSpec(BaseModel):
-    kind: Literal["hero", "image", "stock", "motion"]
+    kind: Literal["hero", "image", "stock", "motion"] = "image"
     prompt: str | None = None
     keywords: list[str] = Field(default_factory=list)
     description: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize(cls, data: Any) -> Any:
+        if isinstance(data, str):
+            return {"kind": "image", "prompt": data, "description": data}
+        if isinstance(data, dict):
+            kind = data.get("kind")
+            if not kind or kind not in ("hero", "image", "stock", "motion"):
+                data["kind"] = "image"
+        return data
 
 
 class Scene(BaseModel):
@@ -54,8 +72,20 @@ class Scene(BaseModel):
     narration: str = Field(min_length=1)
     on_screen_text: str | None = None
     visual: VisualSpec
-    duration_sec: float = Field(gt=0)
+    duration_sec: float = Field(default=5.0, gt=0)
     hero: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_missing_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "visual" not in data or not data["visual"]:
+                data["visual"] = {"kind": "image", "prompt": data.get("narration", "")}
+            if "duration_sec" not in data or data["duration_sec"] is None:
+                narration = data.get("narration", "")
+                words = len(narration.split()) if isinstance(narration, str) else 0
+                data["duration_sec"] = max(3.0, round(words / 2.3, 1)) if words else 5.0
+        return data
 
 
 class Meta(BaseModel):
@@ -71,6 +101,15 @@ class Meta(BaseModel):
 class Blueprint(BaseModel):
     meta: Meta
     scenes: list[Scene] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_scenes(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "scenes" in data and isinstance(data["scenes"], list):
+            for i, scene in enumerate(data["scenes"], start=1):
+                if isinstance(scene, dict) and "index" not in scene:
+                    scene["index"] = i
+        return data
 
 
 class TimingBudget(BaseModel):
