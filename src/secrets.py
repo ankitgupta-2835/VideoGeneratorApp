@@ -55,6 +55,9 @@ class Secrets(BaseModel):
     cloudflare_api_token: SecretStr | None = None
     # Optional remote ComfyUI endpoint (e.g. Colab / RunPod / local tunnel)
     comfyui_base_url: str | None = None
+    # Optional Kaggle API credentials for automated GPU video generation
+    kaggle_username: str | None = None
+    kaggle_key: SecretStr | None = None
 
     # Optional upload credentials
     youtube_client_secret_en: SecretStr | None = None

@@ -14,6 +14,7 @@ from src.visuals.hero_video import (
     HeroProvider,
     HeroResult,
     HeroVideoClient,
+    KaggleProvider,
     LumaProvider,
     build_providers,
 )
@@ -130,6 +131,7 @@ def test_empty_provider_list_goes_straight_to_fallback(tmp_path: Path):
 def test_provider_satisfies_protocol():
     assert isinstance(FakeHeroProvider("x"), HeroProvider)
     assert isinstance(LumaProvider(HttpClient(), "key"), HeroProvider)
+    assert isinstance(KaggleProvider(HttpClient(), "user", "key"), HeroProvider)
 
 
 # --------------------------------------------------------------------------- #
@@ -258,3 +260,85 @@ def test_comfyui_generate_success(tmp_path: Path):
 
     assert out.exists()
     assert out.read_bytes() == MP4
+
+
+def test_build_providers_includes_kaggle_when_configured():
+    secrets = Secrets(
+        gemini_api_key="test-key",
+        kaggle_username="mykaggleuser",
+        kaggle_key="mykagglekey",
+    )
+    providers = build_providers(secrets)
+
+    assert any(p.name == "kaggle" for p in providers)
+
+
+def test_kaggle_generate_success(tmp_path: Path):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(200, json={"status": "ok"})
+        if "/status" in url:
+            return httpx.Response(200, json={"status": "complete"})
+        if "/output" in url:
+            return httpx.Response(200, content=MP4)
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    out = provider.generate("futuristic neon city", duration_sec=5.0, out_dir=tmp_path)
+
+    assert out.exists()
+    assert out.read_bytes() == MP4
+    assert len(requests) == 3
+    assert requests[0].method == "POST"
+    assert "Authorization" in requests[0].headers
+
+
+def test_kaggle_generate_push_error(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "error", "message": "unauthorized"})
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    with pytest.raises(ProviderError, match="kaggle push error"):
+        provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)
+
+
+def test_kaggle_generate_execution_failed(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(200, json={"status": "ok"})
+        if "/status" in url:
+            return httpx.Response(200, json={"status": "error"})
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(http, username="testuser", key="testkey", sleep=lambda _: None)
+
+    with pytest.raises(ProviderError, match="execution failed"):
+        provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)
+
+
+def test_kaggle_generate_timeout(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/push" in url:
+            return httpx.Response(200, json={"status": "ok"})
+        if "/status" in url:
+            return httpx.Response(200, json={"status": "running"})
+        return httpx.Response(404)
+
+    http = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider = KaggleProvider(
+        http, username="testuser", key="testkey", max_polls=3, sleep=lambda _: None
+    )
+
+    with pytest.raises(ProviderError, match="timed out"):
+        provider.generate("neon city", duration_sec=5.0, out_dir=tmp_path)

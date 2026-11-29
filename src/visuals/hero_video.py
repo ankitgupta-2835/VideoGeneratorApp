@@ -17,6 +17,8 @@ checkable protocol, so new backends can be added without touching the cascade.
 
 from __future__ import annotations
 
+import base64
+import json
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +36,7 @@ __all__ = [
     "HeroProvider",
     "HeroResult",
     "HeroVideoClient",
+    "KaggleProvider",
     "LumaProvider",
     "build_providers",
 ]
@@ -278,11 +281,92 @@ class HeroVideoClient:
         return HeroResult(path=str(path), kind="image", provider="pollinations")
 
 
+class KaggleProvider:
+    """Headless Kaggle GPU batch provider for LTX-Video generation."""
+
+    name = "kaggle"
+    BASE = "https://www.kaggle.com/api/v1/kernels"
+
+    def __init__(
+        self,
+        http: HttpClient,
+        username: str,
+        key: str,
+        *,
+        kernel_slug: str = "videogen-ltx-hero",
+        poll_interval: float = 2.0,
+        max_polls: int = 60,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._http = http
+        self._username = username
+        self._key = key
+        self._kernel_slug = kernel_slug
+        self._poll_interval = poll_interval
+        self._max_polls = max_polls
+        self._sleep = sleep
+
+    def _auth_header(self) -> dict[str, str]:
+        token = base64.b64encode(f"{self._username}:{self._key}".encode()).decode()
+        return {"Authorization": f"Basic {token}"}
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        duration_sec: float,
+        out_dir: Path,
+        reference_video: Path | None = None,
+    ) -> Path:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "prompt": prompt,
+            "duration_sec": duration_sec,
+            "reference_video": str(reference_video) if reference_video else None,
+        }
+        res = self._http.post_json(
+            f"{self.BASE}/push",
+            json_body={
+                "userName": self._username,
+                "slug": self._kernel_slug,
+                "text": json.dumps(payload),
+                "enableGpu": True,
+            },
+            headers=self._auth_header(),
+        )
+        if isinstance(res, dict) and res.get("status") == "error":
+            msg = res.get("message", "push failed")
+            raise ProviderError(f"kaggle push error: {msg}")
+
+        for _ in range(self._max_polls):
+            status_res = self._http.get_json(
+                f"{self.BASE}/status",
+                params={"userName": self._username, "kernelSlug": self._kernel_slug},
+                headers=self._auth_header(),
+            )
+            status = status_res.get("status") if isinstance(status_res, dict) else None
+            if status == "complete":
+                output_bytes = self._http.get_bytes(
+                    f"{self.BASE}/output",
+                    params={"userName": self._username, "kernelSlug": self._kernel_slug},
+                    headers=self._auth_header(),
+                )
+                dest = out_dir / f"kaggle_{self._kernel_slug}.mp4"
+                dest.write_bytes(output_bytes)
+                return dest
+            if status == "error":
+                raise ProviderError(f"kaggle kernel {self._kernel_slug} execution failed")
+            self._sleep(self._poll_interval)
+
+        raise ProviderError(f"kaggle kernel {self._kernel_slug} timed out")
+
+
 def build_providers(secrets: Secrets, *, http: HttpClient | None = None) -> list[HeroProvider]:
     """Return hero providers whose API keys are configured."""
     owners: list[tuple[str, str]] = [
         ("luma", "luma_api_key"),
         ("comfyui", "comfyui_base_url"),
+        ("kaggle", "kaggle_key"),
     ]
     providers: list[HeroProvider] = []
     for name, field in owners:
@@ -297,4 +381,7 @@ def build_providers(secrets: Secrets, *, http: HttpClient | None = None) -> list
             providers.append(LumaProvider(client_http, value))
         elif name == "comfyui":
             providers.append(ComfyUIProvider(client_http, value))
+        elif name == "kaggle":
+            user = getattr(secrets, "kaggle_username", None) or "kaggle-user"
+            providers.append(KaggleProvider(client_http, user, value))
     return providers
